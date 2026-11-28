@@ -182,6 +182,90 @@ fn generated_launcher_platforms_and_steps() {
         && same_text(adopt[2], "install_tools"));
 }
 
+struct PhaseProbe {
+    log: Vec<(u8,Result<bool,u8>)>,
+    preserve: u8,
+    fail: u8,
+}
+
+impl policy::Transaction<u8,u8> for PhaseProbe {
+    closed spec fn observations(&self) -> Seq<(u8,Result<bool,u8>)> { self.log@ }
+    fn apply(&mut self, stage: u8) -> (result: Result<bool,u8>)
+        ensures result == (if stage == old(self).fail { Err(stage) } else { Ok(stage != old(self).preserve) }),
+            self.fail == old(self).fail, self.preserve == old(self).preserve,
+    {
+        let result = if stage == self.fail { Err(stage) } else { Ok(stage != self.preserve) };
+        self.log.push((stage,result));
+        result
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn transaction_stage_plans_preserve_first_false_and_error() {
+    use policy::{PackageStep::*,StageStep,DiscardStep};
+    let p = policy::package_steps();
+    expect(matches!(p[0],Clean) && matches!(p[1],Commit) && matches!(p[2],Rename));
+    let s = policy::stage_steps();
+    expect(matches!(s[0],StageStep::MarkPublishing) && matches!(s[1],StageStep::PublishEntries)
+        && matches!(s[2],StageStep::MarkPrepared) && matches!(s[3],StageStep::Release));
+    let d = policy::discard_steps();
+    expect(matches!(d[0],DiscardStep::DirectoryAge) && matches!(d[1],DiscardStep::Lease)
+        && matches!(d[2],DiscardStep::Owner) && matches!(d[3],DiscardStep::Inventory)
+        && matches!(d[4],DiscardStep::RemoveFiles) && matches!(d[5],DiscardStep::RemoveMarker)
+        && matches!(d[6],DiscardStep::RemoveDirectory));
+    let mut probe=PhaseProbe { log:Vec::new(),preserve:2,fail:3 };
+    let first=policy::run_transaction(&[1u8,2,3],&mut probe);
+    // The generic interface guarantees prefix and order; concrete return values are also checked natively.
+    match first {
+        Ok(false) => { expect(probe.log.len() > 0); }
+        _ => {}
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn shell_decisions_use_raw_words_and_verified_observations() {
+    use policy::{HashTool,IntegrityStep,LauncherSource,LauncherOption};
+    proof { reveal_strlit("--host-root"); reveal_strlit("--tool"); reveal_strlit("--replace"); reveal_strlit("");
+        assert(""@.len() != "--host-root"@.len()); assert(""@.len() != "--tool"@.len());
+        assert(""@.len() != "--replace"@.len()); }
+    expect(matches!(policy::launcher_word("--host-root"),LauncherOption::Host));
+    expect(matches!(policy::launcher_word("--tool"),LauncherOption::Tool));
+    expect(matches!(policy::launcher_word("--replace"),LauncherOption::Replace));
+    expect(matches!(policy::launcher_word(""),LauncherOption::Unknown));
+    expect(matches!(policy::hash_tool(true,true),HashTool::Sha256sum));
+    expect(matches!(policy::hash_tool(true,false),HashTool::Sha256sum));
+    expect(matches!(policy::hash_tool(false,true),HashTool::Shasum));
+    expect(matches!(policy::hash_tool(false,false),HashTool::Missing));
+    expect(matches!(policy::launcher_source(true),LauncherSource::Directory));
+    expect(matches!(policy::launcher_source(false),LauncherSource::Https));
+    let (replace,defaults)=policy::adopt_arguments(true,true); expect(replace && !defaults);
+    let (replace,defaults)=policy::adopt_arguments(false,false); expect(!replace && defaults);
+    let steps=policy::integrity_steps();
+    expect(matches!(steps[0],IntegrityStep::Regular) && matches!(steps[1],IntegrityStep::Size)
+        && matches!(steps[2],IntegrityStep::Digest));
+    expect(policy::allowed_name_byte(45)); expect(!policy::allowed_name_byte(47));
+    expect(!policy::allowed_name_byte(255));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn missing_values_follow_the_complete_original_option_stream() {
+    let argv = ["cmd".to_owned(), "--replace".to_owned(), "--tool".to_owned(),
+        "--replace".to_owned(), "--replace".to_owned()];
+    proof {
+        reveal_strlit("--replace"); reveal_strlit("--tool");
+        assert("--replace"@.len() != "--tool"@.len());
+    }
+    let words = policy::option_words(&argv);
+    match words {
+        Ok(entries) => {
+            assert(policy::follows(argv@,entries@,argv.len() as int));
+            expect(entries.len() > 0);
+            expect(entries[0].key == 1 && entries[0].value.is_none());
+        }
+        Err(_) => { }
+    }
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn installation_replacement_and_reuse_boundaries() {
     use policy::{compare_adoption, reuse_payload, same_adoption_contents};
@@ -648,6 +732,50 @@ fn measured_asset_requires_both_digest_and_size() {
     expect(!policy::matches_observed_asset(&original, 10, &different, 11));
 }
 
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn original_word_pairs_and_transaction_returns_are_observable() {
+    let words = ["cmd", "--replace", "--tool", "--replace", "--replace"].map(str::to_owned);
+    let parsed = policy::option_words(&words).unwrap();
+    assert_eq!(
+        parsed.iter().map(|w| (w.key, w.value)).collect::<Vec<_>>(),
+        [(1, None), (2, Some(3)), (4, None)]
+    );
+    assert!(matches!(
+        policy::option_words(&["cmd".into(), "--replace".into(), "--tool".into()]),
+        Err(2)
+    ));
+    use policy::Destination;
+    assert!(matches!(
+        policy::destination(b".chrono-harness/bin/tool", true),
+        Destination::Accepted
+    ));
+    assert!(matches!(
+        policy::destination(b".chrono-harness/bin/tool", false),
+        Destination::Duplicate
+    ));
+    assert!(matches!(
+        policy::destination(b".chrono-harness/bin/..", true),
+        Destination::Name
+    ));
+    assert!(matches!(
+        policy::destination(b".chrono-harness/bin", true),
+        Destination::Prefix
+    ));
+    for (preserve, fail, expected, count) in
+        [(2, 3, Ok(false), 2), (3, 2, Err(2), 2), (4, 5, Ok(true), 3)]
+    {
+        let mut probe = PhaseProbe {
+            log: Vec::new(),
+            preserve,
+            fail,
+        };
+        assert_eq!(policy::run_transaction(&[1, 2, 3], &mut probe), expected);
+        assert_eq!(probe.log.len(), count);
+        assert_eq!(probe.log.last().unwrap().1, expected);
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
