@@ -1004,7 +1004,9 @@ mod native {
                 env!("CARGO_PKG_VERSION")
             )));
         }
-        let command = args.first().ok_or("expected pack/assemble/adopt/install")?;
+        let command = args
+            .first()
+            .ok_or("expected pack/assemble/adopt/install/maintain")?;
         let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let words = asset_identity::option_words(args)
             .map_err(|index| format!("missing value for {}", args[index]))?;
@@ -1020,7 +1022,7 @@ mod native {
         }
         use asset_identity::ProductCommand;
         let command = asset_identity::product_command(command)
-            .ok_or("expected pack/assemble/adopt/install")?;
+            .ok_or("expected pack/assemble/adopt/install/maintain")?;
         for (k, v) in &values {
             if !asset_identity::command_option(&command, k, v.len()) {
                 return Err(format!("unknown/duplicate option: {k}"));
