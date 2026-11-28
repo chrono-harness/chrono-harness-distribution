@@ -96,6 +96,35 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
     true
 }
 
+/// The six accepted uname results map to four release platform keys.
+pub fn launcher_platform(os: &str, arch: &str) -> (platform: Option<&'static str>)
+    ensures platform.map(|p: &str| p@) == (
+        if os@ == "Darwin"@ && (arch@ == "arm64"@ || arch@ == "aarch64"@) { Some("macos-aarch64"@) }
+        else if os@ == "Darwin"@ && arch@ == "x86_64"@ { Some("macos-x86_64"@) }
+        else if os@ == "Linux"@ && (arch@ == "arm64"@ || arch@ == "aarch64"@) { Some("linux-aarch64"@) }
+        else if os@ == "Linux"@ && arch@ == "x86_64"@ { Some("linux-x86_64"@) }
+        else { None }),
+{
+    let arm = same_text(arch, "arm64") || same_text(arch, "aarch64");
+    if same_text(os, "Darwin") && arm { Some("macos-aarch64") }
+    else if same_text(os, "Darwin") && same_text(arch, "x86_64") { Some("macos-x86_64") }
+    else if same_text(os, "Linux") && arm { Some("linux-aarch64") }
+    else if same_text(os, "Linux") && same_text(arch, "x86_64") { Some("linux-x86_64") }
+    else { None }
+}
+
+/// Shell calls stop at their first error. Only the release launcher can adopt a new lock.
+pub fn launcher_steps(bound_lock: bool) -> (steps: [&'static str; 3])
+    ensures if bound_lock {
+        steps[0]@ == "verify_lock"@ && steps[1]@ == "prepare_installer"@ && steps[2]@ == "install_tools"@
+    } else {
+        steps[0]@ == "prepare_installer"@ && steps[1]@ == "adopt_manifest"@ && steps[2]@ == "install_tools"@
+    },
+{
+    if bound_lock { ["verify_lock", "prepare_installer", "install_tools"] }
+    else { ["prepare_installer", "adopt_manifest", "install_tools"] }
+}
+
 pub enum SourceMode { Directory, Https, Invalid }
 pub fn source_mode(directory: bool, url: bool, curl: bool) -> (choice: SourceMode)
     ensures (choice is Directory) == (directory && !url && !curl),

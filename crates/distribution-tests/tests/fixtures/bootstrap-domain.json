@@ -1,1 +1,18 @@
-{"template_sha256":"cf5dbeb89b70461dc3202eb5423497c4f35cc50412c2c583eeb79fa5f013263a","modes":["install","adopt"],"installer_exit_sample":23,"failed_transport_exit_sample":37,"argument_cases_sha256":{"install":"ac38d16ae279c4d196353f328e9b9007ea50e5bca3f8ccf07fbdd3dfcf8563ca","adopt":"be3d0c1883d911987a553fff2d52b3a897c88990786326ea98c8003dbd7c415e"}}
+{
+  "template_sha256": "397bd0270f41399e3af39edecb98f10e372b52a66d09461f973f0cd29dd38ffe",
+  "modes": [
+    "install",
+    "adopt"
+  ],
+  "installer_exit_sample": 23,
+  "failed_transport_exit_sample": 37,
+  "argument_cases_sha256": {
+    "install": "ac38d16ae279c4d196353f328e9b9007ea50e5bca3f8ccf07fbdd3dfcf8563ca",
+    "adopt": "be3d0c1883d911987a553fff2d52b3a897c88990786326ea98c8003dbd7c415e"
+  },
+  "platform_cases": "        Darwin-arm64) platform=macos-aarch64 ;;\n        Darwin-aarch64) platform=macos-aarch64 ;;\n        Darwin-x86_64) platform=macos-x86_64 ;;\n        Linux-arm64) platform=linux-aarch64 ;;\n        Linux-aarch64) platform=linux-aarch64 ;;\n        Linux-x86_64) platform=linux-x86_64 ;;",
+  "steps": {
+    "install": "    verify_lock\n    prepare_installer\n    install_tools",
+    "adopt": "    prepare_installer\n    adopt_manifest\n    install_tools"
+  }
+}

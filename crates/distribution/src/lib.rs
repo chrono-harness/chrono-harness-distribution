@@ -746,7 +746,20 @@ mod native {
                 a.size
             ));
         }
+        let mut platforms = String::new();
+        for os in ["Darwin", "Linux"] {
+            for arch in ["arm64", "aarch64", "x86_64"] {
+                if let Some(key) = asset_identity::launcher_platform(os, arch) {
+                    platforms.push_str(&format!("        {os}-{arch}) platform={key} ;;\n"));
+                }
+            }
+        }
+        let steps = asset_identity::launcher_steps(bound_lock.is_some())
+            .map(|name| format!("    {name}"))
+            .join("\n");
         let rendered = LAUNCHER
+            .replace("@PLATFORMS@", platforms.trim_end())
+            .replace("@STEPS@", &steps)
             .replace("@ARGUMENTS@", &argument_cases(bound_lock.is_none()))
             .replace("@INSTALLERS@", &installers)
             .replace("@DECLARATIONS@", &declarations);

@@ -135,6 +135,33 @@ fn only_registered_options_repeat_for_each_product_command() {
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn generated_launcher_platforms_and_steps() {
+    use policy::{launcher_platform, launcher_steps, same_text};
+    proof {
+        reveal_strlit("Linux"); reveal_strlit("Darwin"); reveal_strlit("arm64");
+        reveal_strlit("aarch64"); reveal_strlit("x86_64"); reveal_strlit("other");
+        assert("Linux"@ != "Darwin"@) by { assert("Linux"@.len() != "Darwin"@.len()); }
+        assert("x86_64"@ != "aarch64"@) by { assert("x86_64"@.len() != "aarch64"@.len()); }
+        assert("x86_64"@ != "arm64"@) by { assert("x86_64"@.len() != "arm64"@.len()); }
+        assert("other"@ != "Darwin"@) by { assert("other"@.len() != "Darwin"@.len()); }
+        assert("other"@ != "Linux"@) by { assert("other"@[0] != "Linux"@[0]); }
+    }
+    expect(same_text(launcher_platform("Darwin","arm64").unwrap(), "macos-aarch64"));
+    expect(same_text(launcher_platform("Darwin","aarch64").unwrap(), "macos-aarch64"));
+    expect(same_text(launcher_platform("Darwin","x86_64").unwrap(), "macos-x86_64"));
+    expect(same_text(launcher_platform("Linux","arm64").unwrap(), "linux-aarch64"));
+    expect(same_text(launcher_platform("Linux","aarch64").unwrap(), "linux-aarch64"));
+    expect(same_text(launcher_platform("Linux","x86_64").unwrap(), "linux-x86_64"));
+    expect(launcher_platform("other","arm64").is_none());
+    let install = launcher_steps(true);
+    expect(same_text(install[0], "verify_lock") && same_text(install[1], "prepare_installer")
+        && same_text(install[2], "install_tools"));
+    let adopt = launcher_steps(false);
+    expect(same_text(adopt[0], "prepare_installer") && same_text(adopt[1], "adopt_manifest")
+        && same_text(adopt[2], "install_tools"));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn installation_replacement_and_reuse_boundaries() {
     use policy::{compare_adoption, reuse_payload, same_adoption_contents};
     expect(!compare_adoption(false, false));

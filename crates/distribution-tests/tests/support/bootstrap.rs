@@ -43,7 +43,8 @@ mod runtime {
         {
             return Err("unregistered launcher template".into());
         }
-        let (prefix, rest) = TEMPLATE.split_once("@DECLARATIONS@").unwrap();
+        let template = TEMPLATE.replace("@PLATFORMS@", domain["platform_cases"].as_str().unwrap());
+        let (prefix, rest) = template.split_once("@DECLARATIONS@").unwrap();
         let (middle, rest) = rest.split_once("@ARGUMENTS@").unwrap();
         let (platforms, suffix) = rest.split_once("@INSTALLERS@").unwrap();
         let body = script
@@ -53,7 +54,7 @@ mod runtime {
         let (arguments, body) = body
             .split_once(platforms)
             .ok_or("missing argument policy")?;
-        let raw_installers = body.strip_suffix(suffix).ok_or("unknown launcher suffix")?;
+
         let mut declarations = BTreeMap::new();
         for line in raw_declarations.lines() {
             let (name, value) = line
@@ -112,6 +113,15 @@ mod runtime {
         {
             return Err("unknown launcher argument policy".into());
         }
+        let suffix = suffix.replace(
+            "@STEPS@",
+            domain["steps"][&declarations["mode"]]
+                .as_str()
+                .ok_or("unknown launcher mode")?,
+        );
+        let raw_installers = body
+            .strip_suffix(suffix.as_str())
+            .ok_or("unknown launcher suffix")?;
         let mut installers = BTreeMap::new();
         for line in raw_installers.lines() {
             let (platform, rest) = line
