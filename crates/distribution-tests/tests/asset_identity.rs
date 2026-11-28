@@ -214,6 +214,10 @@ fn transaction_stage_plans_preserve_first_false_and_error() {
 
 }
 
+proof fn observed_step<S,E>(steps: Seq<S>, trace: Seq<(S,Result<bool,E>)>, start: int, n: int, i: int)
+    requires policy::accepted_prefix(steps,trace,start,n), 0 <= i < n,
+    ensures trace[start+i] == (steps[i],Ok::<bool,E>(true)),
+{}
 /// A failure/preservation in the first four reclaim observations cannot remove anything.
 fn reclamation_stops_before_unapproved_deletion<E,T:policy::Transaction<policy::DiscardStep,E>>(transaction:&mut T) {
     let ghost start = transaction.observations().len() as int;
@@ -223,15 +227,22 @@ fn reclamation_stops_before_unapproved_deletion<E,T:policy::Transaction<policy::
     proof {
         if trace.len() > start+4 {
             assert(policy::accepted_prefix(steps@,trace,start,4));
+            observed_step(steps@,trace,start,4,0);
             assert(trace[start] == (policy::DiscardStep::DirectoryAge, Ok::<bool,E>(true)));
+            observed_step(steps@,trace,start,4,1);
             assert(trace[start+1] == (policy::DiscardStep::Lease, Ok::<bool,E>(true)));
+            observed_step(steps@,trace,start,4,2);
             assert(trace[start+2] == (policy::DiscardStep::Owner, Ok::<bool,E>(true)));
+            observed_step(steps@,trace,start,4,3);
             assert(trace[start+3] == (policy::DiscardStep::Inventory, Ok::<bool,E>(true)));
         }
         if result == Ok::<bool,E>(true) {
             assert(trace.len() == start+7);
+            observed_step(steps@,trace,start,7,4);
             assert(trace[start+4] == (policy::DiscardStep::RemoveFiles, Ok::<bool,E>(true)));
+            observed_step(steps@,trace,start,7,5);
             assert(trace[start+5] == (policy::DiscardStep::RemoveMarker, Ok::<bool,E>(true)));
+            observed_step(steps@,trace,start,7,6);
             assert(trace[start+6] == (policy::DiscardStep::RemoveDirectory, Ok::<bool,E>(true)));
         }
     }
