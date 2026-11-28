@@ -24,6 +24,10 @@ use policy::cli;
 mod cli;
 
 verus! {
+fn deployed_native_check() -> &'static str {
+    include_str!("../../../check.sh")
+}
+
 fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
     (include_str!("../../../.github/roadmap.cjs"),
      include_str!("../../../.github/workflows/issue-roadmap.yml"),
@@ -709,4 +713,15 @@ fn failed_install_restore_is_reported_without_skipping_the_older_backup() {
     assert_eq!(fs.backward, [1, 0]);
     assert_eq!(fs.saved, [1]);
     assert_eq!(result, Err((23, vec![42])));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn native_check_passes_cargo_library_to_the_compiler_source_check() {
+    let script = deployed_native_check();
+    let selector = r#"chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl""#;
+    let source_check = r#"chrono-host-bootstrap check-compiler-sources native "$stem""#;
+    let select_at = script.find(selector).expect("registered Cargo selector");
+    let check_at = script.find(source_check).expect("registered source check");
+    assert!(select_at < check_at);
 }
