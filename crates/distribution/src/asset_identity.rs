@@ -78,7 +78,7 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
 {
     let Some(bytes) = suffix else { return false; };
     if bytes.is_empty() || curl.is_empty() { return false; }
-    let mut i=0;
+    let mut i = 0;
     while i < bytes.len()
         invariant i <= bytes.len(), suffix == Some(bytes), curl@.len() > 0, bytes.len() > 0,
             forall|j:int| 0 <= j < i ==> {
@@ -86,7 +86,7 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
             },
         decreases bytes.len() - i,
     {
-        let b=bytes[i];
+        let b = bytes[i];
         if b == 63 || b == 35 || b == 10 || b == 13 || b == 64 {
             assert(suffix.unwrap()@[i as int] == b);
             return false;
@@ -161,11 +161,11 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
             && name@ != "install"@ && name@ != "maintain"@,
     },
 {
-    if same_text(name,"pack") { Some(ProductCommand::Pack) }
-    else if same_text(name,"assemble") { Some(ProductCommand::Assemble) }
-    else if same_text(name,"adopt") { Some(ProductCommand::Adopt) }
-    else if same_text(name,"install") { Some(ProductCommand::Install) }
-    else if same_text(name,"maintain") { Some(ProductCommand::Maintain) }
+    if same_text(name, "pack") { Some(ProductCommand::Pack) }
+    else if same_text(name, "assemble") { Some(ProductCommand::Assemble) }
+    else if same_text(name, "adopt") { Some(ProductCommand::Adopt) }
+    else if same_text(name, "install") { Some(ProductCommand::Install) }
+    else if same_text(name, "maintain") { Some(ProductCommand::Maintain) }
     else { None }
 }
 
@@ -190,20 +190,51 @@ pub fn positive_retention(seconds: u64) -> (ok: bool)
 { seconds > 0 }
 
 pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: bool)
-    ensures ok == ((count == 1 || key@ == "--input"@ || key@ == "--tool"@) && match cmd {
-        ProductCommand::Pack => key@ == "--root"@ || key@ == "--asset-root"@ || key@ == "--plan"@ || key@ == "--output"@,
-        ProductCommand::Assemble => key@ == "--input"@ || key@ == "--output"@ || key@ == "--source-dir"@ || key@ == "--base-url"@ || key@ == "--curl"@ || key@ == "--from-version"@ || key@ == "--version"@,
-        ProductCommand::Adopt => key@ == "--host-root"@ || key@ == "--manifest"@ || key@ == "--source-dir"@ || key@ == "--base-url"@ || key@ == "--curl"@ || key@ == "--tool"@ || key@ == "--replace"@,
+    ensures ok == (count > 0 && (count == 1 || key@ == "--input"@ || key@ == "--tool"@) && match cmd {
+        ProductCommand::Pack => key@ == "--root"@
+            || key@ == "--asset-root"@
+            || key@ == "--plan"@
+            || key@ == "--output"@,
+        ProductCommand::Assemble => key@ == "--input"@
+            || key@ == "--output"@
+            || key@ == "--source-dir"@
+            || key@ == "--base-url"@
+            || key@ == "--curl"@
+            || key@ == "--from-version"@
+            || key@ == "--version"@,
+        ProductCommand::Adopt => key@ == "--host-root"@
+            || key@ == "--manifest"@
+            || key@ == "--source-dir"@
+            || key@ == "--base-url"@
+            || key@ == "--curl"@
+            || key@ == "--tool"@
+            || key@ == "--replace"@,
         ProductCommand::Install => key@ == "--host-root"@,
         ProductCommand::Maintain => key@ == "--host-root"@ || key@ == "--keep-seconds"@,
     }),
 {
-    (count == 1 || same_text(key,"--input") || same_text(key,"--tool")) && match cmd {
-        ProductCommand::Pack => same_text(key,"--root") || same_text(key,"--asset-root") || same_text(key,"--plan") || same_text(key,"--output"),
-        ProductCommand::Assemble => same_text(key,"--input") || same_text(key,"--output") || same_text(key,"--source-dir") || same_text(key,"--base-url") || same_text(key,"--curl") || same_text(key,"--from-version") || same_text(key,"--version"),
-        ProductCommand::Adopt => same_text(key,"--host-root") || same_text(key,"--manifest") || same_text(key,"--source-dir") || same_text(key,"--base-url") || same_text(key,"--curl") || same_text(key,"--tool") || same_text(key,"--replace"),
-        ProductCommand::Install => same_text(key,"--host-root"),
-        ProductCommand::Maintain => same_text(key,"--host-root") || same_text(key,"--keep-seconds"),
+    count > 0 && (count == 1 || same_text(key, "--input") || same_text(key, "--tool")) && match cmd {
+        ProductCommand::Pack => same_text(key, "--root")
+            || same_text(key, "--asset-root")
+            || same_text(key, "--plan")
+            || same_text(key, "--output"),
+        ProductCommand::Assemble => same_text(key, "--input")
+            || same_text(key, "--output")
+            || same_text(key, "--source-dir")
+            || same_text(key, "--base-url")
+            || same_text(key, "--curl")
+            || same_text(key, "--from-version")
+            || same_text(key, "--version"),
+        ProductCommand::Adopt => same_text(key, "--host-root")
+            || same_text(key, "--manifest")
+            || same_text(key, "--source-dir")
+            || same_text(key, "--base-url")
+            || same_text(key, "--curl")
+            || same_text(key, "--tool")
+            || same_text(key, "--replace"),
+        ProductCommand::Install => same_text(key, "--host-root"),
+        ProductCommand::Maintain => same_text(key, "--host-root")
+            || same_text(key, "--keep-seconds"),
     }
 }
 

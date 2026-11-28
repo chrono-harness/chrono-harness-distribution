@@ -112,6 +112,8 @@ fn only_registered_options_repeat_for_each_product_command() {
         assert("--keep-seconds"@ != "--input"@) by { assert("--keep-seconds"@.len() != "--input"@.len()); }
         assert("--keep-seconds"@ != "--tool"@) by { assert("--keep-seconds"@.len() != "--tool"@.len()); }
     }
+    expect(!command_option(&Assemble, "--input", 0));
+    expect(!command_option(&Adopt, "--tool", 0));
     expect(command_option(&Pack,"--root",1));
     expect(!command_option(&Pack,"--root",2));
     expect(!command_option(&Pack,"--tool",1));
@@ -123,6 +125,10 @@ fn only_registered_options_repeat_for_each_product_command() {
     expect(!command_option(&Install,"--tool",1));
     expect(command_option(&Maintain,"--keep-seconds",1));
     expect(!command_option(&Maintain,"--keep-seconds",2));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn maintenance_preserves_unknown_entries_and_rejects_zero_retention() {
     use policy::CleanupEntry;
     expect(matches!(policy::cleanup_entry(true,false,false,None),CleanupEntry::Marker));
     expect(matches!(policy::cleanup_entry(false,true,true,None),CleanupEntry::Remove));
@@ -132,6 +138,17 @@ fn only_registered_options_repeat_for_each_product_command() {
     expect(matches!(policy::cleanup_entry(false,true,false,None),CleanupEntry::Preserve));
     expect(!policy::positive_retention(0));
     expect(policy::positive_retention(1));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn promotion_requires_both_versions_and_preserves_the_pair() {
+    let before = "from".to_owned();
+    let after = "to".to_owned();
+    expect(matches!(policy::promotion(None,None), Ok(None)));
+    expect(policy::promotion(Some(&before),None).is_err());
+    expect(policy::promotion(None,Some(&after)).is_err());
+    let (source, target) = policy::promotion(Some(&before),Some(&after)).unwrap().unwrap();
+    expect(source.eq(&before) && target.eq(&after));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
