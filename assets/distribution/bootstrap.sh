@@ -16,14 +16,12 @@ main() {
     host_seen=false
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --host-root) option=host; seen=$host_seen ;;
-            --tool) option=tool; seen=false ;;
-            --replace) option=replace; seen=$replace ;;
+@WORDS@
             *) option=unknown; seen=false ;;
         esac
         case "${2-}" in
             '') value=missing ;;
-            .|..|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) value=other ;;
+            .|..|*[!@NAME_BYTES@]*) value=other ;;
             *) value=name ;;
         esac
         case "$option:$seen:$value" in
@@ -41,13 +39,11 @@ main() {
 @INSTALLERS@
         *) fail "release has no installer for $platform" ;;
     esac
-    if command -v sha256sum >/dev/null 2>&1; then
-        hash_tool=sha256sum
-    elif command -v shasum >/dev/null 2>&1; then
-        hash_tool=shasum
-    else
-        fail 'sha256sum or shasum is required'
-    fi
+    if command -v sha256sum >/dev/null 2>&1; then primary=true; else primary=false; fi
+    if [ "$primary" = false ] && command -v shasum >/dev/null 2>&1; then secondary=true; else secondary=false; fi
+    case "$primary:$secondary" in
+@HASH_TOOLS@
+    esac
 @STEPS@
 }
 
@@ -71,13 +67,10 @@ adopt_manifest() {
     fetch release.json "$bootstrap_tmp/release.json"
     verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
     set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
-    if [ "$source_kind" = directory ]; then
-        set -- "$@" --source-dir "$source_location"
-    else
-        set -- "$@" --base-url "$source_location" --curl "$curl"
-    fi
-    [ "$replace" = false ] || set -- "$@" --replace
-    [ -n "$tools" ] || tools=$default_tools
+@ADOPT_SOURCE@
+    case "$replace:${tools:+supplied}" in
+@SELECTION@
+    esac
     # Tool names were restricted to the release name alphabet; disable globbing.
     set -f
     for tool in $tools; do set -- "$@" --tool "$tool"; done
@@ -89,25 +82,11 @@ install_tools() {
 }
 
 fetch() {
-    if [ "$source_kind" = directory ]; then
-        cp -- "$source_location/$1" "$2"
-    else
-        "$curl" --disable --fail --location --silent --show-error \
-            --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 300 \
-            --output "$2" --url "${source_location%/}/$1"
-    fi
+@FETCH_SOURCE@
 }
 
 verify() {
-    [ -f "$1" ] || fail "missing file: $1"
-    actual_size=$(wc -c < "$1")
-    [ "$actual_size" -eq "$3" ] || fail "integrity mismatch: $1"
-    if [ "$hash_tool" = sha256sum ]; then
-        actual_hash=$(sha256sum < "$1")
-    else
-        actual_hash=$(shasum -a 256 < "$1")
-    fi
-    [ "${actual_hash%% *}" = "$2" ] || fail "integrity mismatch: $1"
+@INTEGRITY@
 }
 
 main "$@"

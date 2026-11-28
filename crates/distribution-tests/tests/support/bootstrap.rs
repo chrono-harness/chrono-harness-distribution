@@ -44,6 +44,12 @@ mod runtime {
             return Err("unregistered launcher template".into());
         }
         let template = TEMPLATE.replace("@PLATFORMS@", domain["platform_cases"].as_str().unwrap());
+        let template = template
+            .replace("@WORDS@", domain["words"].as_str().unwrap())
+            .replace("@NAME_BYTES@", domain["name_bytes"].as_str().unwrap())
+            .replace("@HASH_TOOLS@", domain["hash_tools"].as_str().unwrap())
+            .replace("@SELECTION@", domain["selection"].as_str().unwrap())
+            .replace("@INTEGRITY@", domain["integrity"].as_str().unwrap());
         let (prefix, rest) = template.split_once("@DECLARATIONS@").unwrap();
         let (middle, rest) = rest.split_once("@ARGUMENTS@").unwrap();
         let (platforms, suffix) = rest.split_once("@INSTALLERS@").unwrap();
@@ -119,6 +125,20 @@ mod runtime {
                 .as_str()
                 .ok_or("unknown launcher mode")?,
         );
+        let kind = &declarations["source_kind"];
+        let suffix = suffix
+            .replace(
+                "@ADOPT_SOURCE@",
+                domain["source_args"][kind]
+                    .as_str()
+                    .ok_or("unknown launcher source")?,
+            )
+            .replace(
+                "@FETCH_SOURCE@",
+                domain["fetch"][kind]
+                    .as_str()
+                    .ok_or("unknown launcher source")?,
+            );
         let raw_installers = body
             .strip_suffix(suffix.as_str())
             .ok_or("unknown launcher suffix")?;

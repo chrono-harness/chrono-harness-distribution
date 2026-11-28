@@ -422,6 +422,45 @@ pub fn install_stage_expired(keep: u64, elapsed: Option<u64>) -> (ready: bool)
     match elapsed {Some(age) => age >= keep, None => false}
 }
 
+pub fn launcher_word(raw: &str) -> (option: LauncherOption)
+    ensures (option is Host) == (raw@ == "--host-root"@),
+        (option is Tool) == (raw@ == "--tool"@),
+        (option is Replace) == (raw@ == "--replace"@),
+{
+    if same_text(raw,"--host-root") { LauncherOption::Host }
+    else if same_text(raw,"--tool") { LauncherOption::Tool }
+    else if same_text(raw,"--replace") { LauncherOption::Replace }
+    else { LauncherOption::Unknown }
+}
+
+pub fn allowed_name_byte(b: u8) -> (ok: bool)
+    ensures ok == name_byte(b),
+{ (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
+    || b == 46 || b == 45 || b == 95 }
+
+pub enum HashTool { Sha256sum, Shasum, Missing }
+pub fn hash_tool(sha256sum: bool, shasum: bool) -> (out: HashTool)
+    ensures (out is Sha256sum) == sha256sum, (out is Shasum) == (!sha256sum && shasum),
+        (out is Missing) == (!sha256sum && !shasum),
+{
+    if sha256sum { HashTool::Sha256sum } else if shasum { HashTool::Shasum } else { HashTool::Missing }
+}
+
+pub enum LauncherSource { Directory, Https }
+pub fn launcher_source(directory: bool) -> (out: LauncherSource)
+    ensures (out is Directory) == directory, (out is Https) == !directory,
+{ if directory { LauncherSource::Directory } else { LauncherSource::Https } }
+
+pub fn adopt_arguments(replace: bool, supplied_tools: bool) -> (selection: (bool,bool))
+    ensures selection == (replace,!supplied_tools),
+{ (replace,!supplied_tools) }
+
+#[derive(Clone,Copy)]
+pub enum IntegrityStep { Regular, Size, Digest }
+pub fn integrity_steps() -> (checks: [IntegrityStep;3])
+    ensures checks[0] is Regular, checks[1] is Size, checks[2] is Digest,
+{ [IntegrityStep::Regular,IntegrityStep::Size,IntegrityStep::Digest] }
+
 /// The installer classifies raw argv words and its two previously-seen flags.
 #[derive(Clone, Copy)]
 pub enum LauncherOption { Host, Tool, Replace, Unknown }
@@ -591,8 +630,7 @@ pub fn valid_name(s: &[u8]) -> (valid: bool)
         decreases s.len() - i,
     {
         let b = s[i];
-        if !((48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
-            || b == 46 || b == 45 || b == 95) { return false; }
+        if !allowed_name_byte(b) { return false; }
         i += 1;
     }
     true

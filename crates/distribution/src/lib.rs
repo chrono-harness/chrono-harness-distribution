@@ -734,6 +734,71 @@ mod native {
             .join("\n")
     }
 
+    fn launcher_word_cases() -> String {
+        use asset_identity::LauncherOption;
+        ["--host-root", "--tool", "--replace"]
+            .iter()
+            .map(|raw| {
+                let (option, seen) = match asset_identity::launcher_word(raw) {
+                    LauncherOption::Host => ("host", "$host_seen"),
+                    LauncherOption::Tool => ("tool", "false"),
+                    LauncherOption::Replace => ("replace", "$replace"),
+                    LauncherOption::Unknown => ("unknown", "false"),
+                };
+                format!("            {raw}) option={option}; seen={seen} ;;")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn hash_tool_cases() -> String {
+        use asset_identity::HashTool;
+        let mut cases = Vec::new();
+        for primary in [true, false] {
+            for secondary in [true, false] {
+                let command = match asset_identity::hash_tool(primary, secondary) {
+                    HashTool::Sha256sum => "hash_tool=sha256sum; hash_flags=; hash_value=",
+                    HashTool::Shasum => "hash_tool=shasum; hash_flags=-a; hash_value=256",
+                    HashTool::Missing => "fail 'sha256sum or shasum is required'",
+                };
+                cases.push(format!("        {primary}:{secondary}) {command} ;;"));
+            }
+        }
+        cases.join("\n")
+    }
+
+    fn adoption_cases() -> String {
+        let mut cases = Vec::new();
+        for replace in [false, true] {
+            for (label, explicit) in [("", false), ("supplied", true)] {
+                let (append, defaults) = asset_identity::adopt_arguments(replace, explicit);
+                let mut ops = Vec::new();
+                if append {
+                    ops.push(r#"set -- "$@" --replace"#);
+                }
+                if defaults {
+                    ops.push("tools=$default_tools");
+                }
+                if ops.is_empty() {
+                    ops.push(":");
+                }
+                cases.push(format!("        {replace}:{label}) {} ;;", ops.join("; ")));
+            }
+        }
+        cases.join("\n")
+    }
+
+    fn integrity_script() -> String {
+        use asset_identity::IntegrityStep;
+        asset_identity::integrity_steps().map(|step| match step {
+            IntegrityStep::Regular => r#"    [ -f "$1" ] || fail "missing file: $1""#,
+            IntegrityStep::Size => r#"    actual_size=$(wc -c < "$1")
+    [ "$actual_size" -eq "$3" ] || fail "integrity mismatch: $1""#,
+            IntegrityStep::Digest => r#"    actual_hash=$("$hash_tool" ${hash_flags:+"$hash_flags"} ${hash_value:+"$hash_value"} < "$1")
+    [ "${actual_hash%% *}" = "$2" ] || fail "integrity mismatch: $1""#,
+        }).join("\n")
+    }
+
     /// Generate a launcher from validated declarations; the shell never parses JSON.
     fn launcher(path: &Path, l: &Lock, bound_lock: Option<&Asset>) -> Result<()> {
         lock(l)?;
@@ -793,7 +858,32 @@ mod native {
         let steps = asset_identity::launcher_steps(bound_lock.is_some())
             .map(|name| format!("    {name}"))
             .join("\n");
+        let alphabet: String = (0u8..=127)
+            .filter(|b| *b != b'-' && asset_identity::allowed_name_byte(*b))
+            .chain(std::iter::once(b'-'))
+            .map(char::from)
+            .collect();
+        let (source_arg, fetch) =
+            match asset_identity::launcher_source(matches!(l.source, Source::Directory { .. })) {
+                asset_identity::LauncherSource::Directory => (
+                    r#"    set -- "$@" --source-dir "$source_location""#,
+                    r#"    cp -- "$source_location/$1" "$2""#,
+                ),
+                asset_identity::LauncherSource::Https => (
+                    r#"    set -- "$@" --base-url "$source_location" --curl "$curl""#,
+                    r#"    "$curl" --disable --fail --location --silent --show-error \
+        --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 300 \
+        --output "$2" --url "${source_location%/}/$1""#,
+                ),
+            };
         let rendered = asset_identity::launcher_template()
+            .replace("@WORDS@", &launcher_word_cases())
+            .replace("@NAME_BYTES@", &alphabet)
+            .replace("@HASH_TOOLS@", &hash_tool_cases())
+            .replace("@SELECTION@", &adoption_cases())
+            .replace("@ADOPT_SOURCE@", source_arg)
+            .replace("@FETCH_SOURCE@", fetch)
+            .replace("@INTEGRITY@", &integrity_script())
             .replace("@PLATFORMS@", platforms.trim_end())
             .replace("@STEPS@", &steps)
             .replace("@ARGUMENTS@", &argument_cases(bound_lock.is_none()))
