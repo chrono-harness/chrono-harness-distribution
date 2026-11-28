@@ -44,6 +44,141 @@ fn expect(ok: bool)
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
+fn package_and_install_inputs_stay_bound_until_publication() {
+    proof {
+        reveal_strlit(""); reveal_strlit("dirty"); reveal_strlit("other"); reveal_strlit("one");
+        reveal_strlit("chrono-release-plan/v1"); reveal_strlit("chrono-install/v1");
+        assert("chrono-release-plan/v1"@.len() != "other"@.len());
+        assert("chrono-install/v1"@.len() != "other"@.len());
+        assert("one"@.len() != "other"@.len());
+    }
+    expect(policy::pack_plan("chrono-release-plan/v1",1));
+    expect(!policy::pack_plan("chrono-release-plan/v1",0));
+    expect(!policy::pack_plan("other",1));
+    expect(policy::install_declaration("chrono-install/v1",1,1));
+    expect(!policy::install_declaration("chrono-install/v1",1,0));
+    expect(!policy::install_declaration("chrono-install/v1",0,1));
+    expect(!policy::install_declaration("other",1,1));
+    expect(policy::clean_source(""));
+    expect(!policy::clean_source("dirty"));
+    expect(policy::absent_output(1,false));
+    expect(!policy::absent_output(0,false));
+    expect(!policy::absent_output(1,true));
+    expect(policy::available_asset("one","one",true));
+    expect(!policy::available_asset("one","one",false));
+    expect(!policy::available_asset("one","other",true));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn explicit_source_modes_and_https_bytes() {
+    use policy::SourceMode;
+    proof { reveal_strlit("curl"); reveal_strlit(""); }
+    expect(matches!(policy::source_mode(true,false,false),SourceMode::Directory));
+    expect(matches!(policy::source_mode(true,false,true),SourceMode::Invalid));
+    expect(matches!(policy::source_mode(false,true,false),SourceMode::Https));
+    expect(matches!(policy::source_mode(true,true,true),SourceMode::Invalid));
+    expect(matches!(policy::source_mode(false,false,true),SourceMode::Invalid));
+    expect(policy::directory_source(true,true));
+    expect(!policy::directory_source(false,true));
+    expect(!policy::directory_source(true,false));
+    expect(!policy::https_source(None,"curl"));
+    expect(!policy::https_source(Some(&[]),"curl"));
+    expect(!policy::https_source(Some(&[97u8]),""));
+    expect(policy::https_source(Some(&[97u8,47,98]),"curl"));
+    expect(!policy::https_source(Some(&[97u8,63]),"curl"));
+    expect(!policy::https_source(Some(&[35u8]),"curl"));
+    expect(!policy::https_source(Some(&[10u8]),"curl"));
+    expect(!policy::https_source(Some(&[13u8]),"curl"));
+    expect(!policy::https_source(Some(&[64u8]),"curl"));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn only_registered_options_repeat_for_each_product_command() {
+    use policy::{ProductCommand::*, command_option};
+    proof {
+        reveal_strlit("--tool"); reveal_strlit("--input"); reveal_strlit("--replace"); reveal_strlit("--output");
+        reveal_strlit("--root"); reveal_strlit("--asset-root"); reveal_strlit("--plan");
+        reveal_strlit("--host-root"); reveal_strlit("--keep-seconds");
+        assert("--root"@ != "--tool"@) by { assert("--root"@[2] != "--tool"@[2]); }
+        assert("--root"@ != "--input"@) by { assert("--root"@.len() != "--input"@.len()); }
+        assert("--tool"@ != "--asset-root"@) by { assert("--tool"@.len() != "--asset-root"@.len()); }
+        assert("--tool"@ != "--output"@) by { assert("--tool"@.len() != "--output"@.len()); }
+        assert("--tool"@ != "--plan"@) by { assert("--tool"@[2] != "--plan"@[2]); }
+        assert("--tool"@ != "--host-root"@) by { assert("--tool"@.len() != "--host-root"@.len()); }
+        assert("--replace"@ != "--input"@) by { assert("--replace"@.len() != "--input"@.len()); }
+        assert("--replace"@ != "--tool"@) by { assert("--replace"@.len() != "--tool"@.len()); }
+        assert("--output"@ != "--tool"@) by { assert("--output"@.len() != "--tool"@.len()); }
+        assert("--output"@ != "--input"@) by { assert("--output"@.len() != "--input"@.len()); }
+        assert("--keep-seconds"@ != "--input"@) by { assert("--keep-seconds"@.len() != "--input"@.len()); }
+        assert("--keep-seconds"@ != "--tool"@) by { assert("--keep-seconds"@.len() != "--tool"@.len()); }
+    }
+    expect(!command_option(&Assemble, "--input", 0));
+    expect(!command_option(&Adopt, "--tool", 0));
+    expect(command_option(&Pack,"--root",1));
+    expect(!command_option(&Pack,"--root",2));
+    expect(!command_option(&Pack,"--tool",1));
+    expect(command_option(&Assemble,"--input",2));
+    expect(!command_option(&Assemble,"--output",2));
+    expect(command_option(&Adopt,"--tool",2));
+    expect(!command_option(&Adopt,"--replace",2));
+    expect(command_option(&Install,"--host-root",1));
+    expect(!command_option(&Install,"--tool",1));
+    expect(command_option(&Maintain,"--keep-seconds",1));
+    expect(!command_option(&Maintain,"--keep-seconds",2));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn maintenance_preserves_unknown_entries_and_rejects_zero_retention() {
+    use policy::CleanupEntry;
+    expect(matches!(policy::cleanup_entry(true,false,false,None),CleanupEntry::Marker));
+    expect(matches!(policy::cleanup_entry(false,true,true,None),CleanupEntry::Remove));
+    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[48u8])),CleanupEntry::Remove));
+    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[])),CleanupEntry::Preserve));
+    expect(matches!(policy::cleanup_entry(false,false,true,None),CleanupEntry::Preserve));
+    expect(matches!(policy::cleanup_entry(false,true,false,None),CleanupEntry::Preserve));
+    expect(!policy::positive_retention(0));
+    expect(policy::positive_retention(1));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn promotion_requires_both_versions_and_preserves_the_pair() {
+    let before = "from".to_owned();
+    let after = "to".to_owned();
+    expect(matches!(policy::promotion(None,None), Ok(None)));
+    expect(policy::promotion(Some(&before),None).is_err());
+    expect(policy::promotion(None,Some(&after)).is_err());
+    let (source, target) = policy::promotion(Some(&before),Some(&after)).unwrap().unwrap();
+    expect(source.eq(&before) && target.eq(&after));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn generated_launcher_platforms_and_steps() {
+    use policy::{launcher_platform, launcher_steps, same_text};
+    proof {
+        reveal_strlit("Linux"); reveal_strlit("Darwin"); reveal_strlit("arm64");
+        reveal_strlit("aarch64"); reveal_strlit("x86_64"); reveal_strlit("other");
+        assert("Linux"@ != "Darwin"@) by { assert("Linux"@.len() != "Darwin"@.len()); }
+        assert("x86_64"@ != "aarch64"@) by { assert("x86_64"@.len() != "aarch64"@.len()); }
+        assert("x86_64"@ != "arm64"@) by { assert("x86_64"@.len() != "arm64"@.len()); }
+        assert("other"@ != "Darwin"@) by { assert("other"@.len() != "Darwin"@.len()); }
+        assert("other"@ != "Linux"@) by { assert("other"@[0] != "Linux"@[0]); }
+    }
+    expect(same_text(launcher_platform("Darwin","arm64").unwrap(), "macos-aarch64"));
+    expect(same_text(launcher_platform("Darwin","aarch64").unwrap(), "macos-aarch64"));
+    expect(same_text(launcher_platform("Darwin","x86_64").unwrap(), "macos-x86_64"));
+    expect(same_text(launcher_platform("Linux","arm64").unwrap(), "linux-aarch64"));
+    expect(same_text(launcher_platform("Linux","aarch64").unwrap(), "linux-aarch64"));
+    expect(same_text(launcher_platform("Linux","x86_64").unwrap(), "linux-x86_64"));
+    expect(launcher_platform("other","arm64").is_none());
+    let install = launcher_steps(true);
+    expect(same_text(install[0], "verify_lock") && same_text(install[1], "prepare_installer")
+        && same_text(install[2], "install_tools"));
+    let adopt = launcher_steps(false);
+    expect(same_text(adopt[0], "prepare_installer") && same_text(adopt[1], "adopt_manifest")
+        && same_text(adopt[2], "install_tools"));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn installation_replacement_and_reuse_boundaries() {
     use policy::{compare_adoption, reuse_payload, same_adoption_contents};
     expect(!compare_adoption(false, false));

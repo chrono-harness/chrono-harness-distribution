@@ -65,7 +65,7 @@ mod native {
     };
 
     pub(super) type Result<T> = std::result::Result<T, String>;
-    const LAUNCHER: &str = include_str!("../../../assets/distribution/bootstrap.sh");
+
     const LOCK_PATH: &str = ".chrono-harness/distribution.json";
     const BOOTSTRAP_PATH: &str = ".chrono-harness/install.sh";
 
@@ -261,7 +261,11 @@ mod native {
             for (n, a) in tools {
                 name(n)?;
                 asset(a)?;
-                if a.file != format!("{n}-{p}") || !files.insert(&a.file) {
+                if !asset_identity::available_asset(
+                    &a.file,
+                    &format!("{n}-{p}"),
+                    files.insert(&a.file),
+                ) {
                     return Err("ambiguous release asset".into());
                 }
             }
@@ -270,12 +274,16 @@ mod native {
     }
     fn source(s: &Source) -> Result<()> {
         match s {
-            Source::Directory { path } if path.is_absolute() && path.is_dir() => Ok(()),
+            Source::Directory { path }
+                if asset_identity::directory_source(path.is_absolute(), path.is_dir()) =>
+            {
+                Ok(())
+            }
             Source::Https { base_url, curl }
-                if base_url.starts_with("https://")
-                    && base_url.len() > 8
-                    && !base_url.contains(['?', '#', '\n', '\r', '@'])
-                    && !curl.is_empty() =>
+                if asset_identity::https_source(
+                    base_url.strip_prefix("https://").map(str::as_bytes),
+                    curl,
+                ) =>
             {
                 Ok(())
             }
@@ -285,7 +293,7 @@ mod native {
         }
     }
     fn lock(l: &Lock) -> Result<()> {
-        if l.schema != "chrono-install/v1" || l.install.is_empty() || l.installers.is_empty() {
+        if !asset_identity::install_declaration(&l.schema, l.install.len(), l.installers.len()) {
             return Err("invalid install declaration".into());
         }
         name(&l.version)?;
@@ -305,7 +313,7 @@ mod native {
         for (p, a) in &l.installers {
             name(p)?;
             asset(a)?;
-            if a.file != format!("chrono-distribution-{p}") {
+            if !asset_identity::same_text(&a.file, &format!("chrono-distribution-{p}")) {
                 return Err("installer platform mismatch".into());
             }
         }
@@ -368,11 +376,11 @@ mod native {
     /// Build provenance/SDK closure is a separate obligation; SHA-256 is byte identity.
     fn pack(root: &Path, assets: &Path, plan: &Path, out: &Path) -> Result<Value> {
         let plan: Plan = read(plan)?;
-        if plan.schema != "chrono-release-plan/v1" || plan.assets.is_empty() {
+        if !asset_identity::pack_plan(&plan.schema, plan.assets.len()) {
             return Err("invalid release plan".into());
         }
         name(&plan.version)?;
-        if !git(root, &["status", "--porcelain"])?.is_empty() {
+        if !asset_identity::clean_source(&git(root, &["status", "--porcelain"])?) {
             return Err("release source tree is dirty".into());
         }
         let commit = git(root, &["rev-parse", "HEAD"])?;
@@ -388,13 +396,11 @@ mod native {
         for (n, path) in plan.assets {
             name(&n)?;
             let from = member_path(assets, &path)?;
-            if fs::metadata(&from)
+            let mode = fs::metadata(&from)
                 .map_err(|e| e.to_string())?
                 .permissions()
-                .mode()
-                & 0o111
-                == 0
-            {
+                .mode();
+            if !staging::reuse_payload(Some(mode)) {
                 return Err(format!("not executable: {path}"));
             }
             let file = format!("{n}-{p}");
@@ -410,8 +416,8 @@ mod native {
         };
         release(&r)?;
         write(&stage.path().join("release.json"), &r)?;
-        if !git(root, &["status", "--porcelain"])?.is_empty()
-            || git(root, &["rev-parse", "HEAD"])? != r.source_commit
+        if !asset_identity::clean_source(&git(root, &["status", "--porcelain"])?)
+            || !asset_identity::same_text(&git(root, &["rev-parse", "HEAD"])?, &r.source_commit)
         {
             return Err("release source changed while packaging".into());
         }
@@ -431,11 +437,11 @@ mod native {
         if let Some((from, to)) = promotion {
             name(from)?;
             name(to)?;
-            if from == to {
+            if asset_identity::same_text(from, to) {
                 return Err("promotion needs different input and output versions".into());
             }
         }
-        if inputs.is_empty() || out.exists() {
+        if !asset_identity::absent_output(inputs.len(), out.exists()) {
             return Err("need inputs and absent output".into());
         }
         let parent = out.parent().ok_or("output has no parent")?;
@@ -740,7 +746,20 @@ mod native {
                 a.size
             ));
         }
-        let rendered = LAUNCHER
+        let mut platforms = String::new();
+        for os in ["Darwin", "Linux"] {
+            for arch in ["arm64", "aarch64", "x86_64"] {
+                if let Some(key) = asset_identity::launcher_platform(os, arch) {
+                    platforms.push_str(&format!("        {os}-{arch}) platform={key} ;;\n"));
+                }
+            }
+        }
+        let steps = asset_identity::launcher_steps(bound_lock.is_some())
+            .map(|name| format!("    {name}"))
+            .join("\n");
+        let rendered = asset_identity::launcher_template()
+            .replace("@PLATFORMS@", platforms.trim_end())
+            .replace("@STEPS@", &steps)
             .replace("@ARGUMENTS@", &argument_cases(bound_lock.is_none()))
             .replace("@INSTALLERS@", &installers)
             .replace("@DECLARATIONS@", &declarations);
@@ -863,7 +882,7 @@ mod native {
         let mut i = 1;
         while i < args.len() {
             let key = &args[i];
-            if key == "--replace" {
+            if asset_identity::same_text(key, "--replace") {
                 values.entry(key.clone()).or_default().push("true".into());
                 i += 1;
             } else {
@@ -874,32 +893,11 @@ mod native {
                 i += 2;
             }
         }
-        let allowed: &[&str] = match command.as_str() {
-            "pack" => &["--root", "--asset-root", "--plan", "--output"],
-            "assemble" => &[
-                "--input",
-                "--output",
-                "--source-dir",
-                "--base-url",
-                "--curl",
-                "--from-version",
-                "--version",
-            ],
-            "adopt" => &[
-                "--host-root",
-                "--manifest",
-                "--source-dir",
-                "--base-url",
-                "--curl",
-                "--tool",
-                "--replace",
-            ],
-            "install" => &["--host-root"],
-            "maintain" => &["--host-root", "--keep-seconds"],
-            _ => return Err("expected pack/assemble/adopt/install".into()),
-        };
+        use asset_identity::ProductCommand;
+        let command = asset_identity::product_command(command)
+            .ok_or("expected pack/assemble/adopt/install")?;
         for (k, v) in &values {
-            if !allowed.contains(&k.as_str()) || (v.len() != 1 && k != "--input" && k != "--tool") {
+            if !asset_identity::command_option(&command, k, v.len()) {
                 return Err(format!("unknown/duplicate option: {k}"));
             }
         }
@@ -911,24 +909,25 @@ mod native {
                 .ok_or_else(|| format!("missing {key}"))
         };
         let origin = || -> Result<Source> {
-            match (
+            match asset_identity::source_mode(
                 values.contains_key("--source-dir"),
                 values.contains_key("--base-url"),
+                values.contains_key("--curl"),
             ) {
-                (true, false) if !values.contains_key("--curl") => Ok(Source::Directory {
+                asset_identity::SourceMode::Directory => Ok(Source::Directory {
                     path: PathBuf::from(get("--source-dir")?)
                         .canonicalize()
                         .map_err(|e| e.to_string())?,
                 }),
-                (false, true) => Ok(Source::Https {
+                asset_identity::SourceMode::Https => Ok(Source::Https {
                     base_url: get("--base-url")?.into(),
                     curl: get("--curl")?.into(),
                 }),
                 _ => Err("choose one source: --source-dir or --base-url with --curl".into()),
             }
         };
-        match command.as_str() {
-            "pack" => pack(
+        match command {
+            ProductCommand::Pack => pack(
                 Path::new(get("--root")?),
                 Path::new(
                     values
@@ -939,14 +938,12 @@ mod native {
                 Path::new(get("--plan")?),
                 Path::new(get("--output")?),
             ),
-            "assemble" => {
-                let promotion = match (values.get("--from-version"), values.get("--version")) {
-                    (None, None) => None,
-                    (Some(from), Some(to)) => Some((&from[0], &to[0])),
-                    _ => {
-                        return Err("--from-version and --version must be supplied together".into());
-                    }
-                };
+            ProductCommand::Assemble => {
+                let promotion = asset_identity::promotion(
+                    values.get("--from-version").and_then(|v| v.first()),
+                    values.get("--version").and_then(|v| v.first()),
+                )
+                .map_err(|_| "--from-version and --version must be supplied together")?;
                 assemble(
                     &values
                         .get("--input")
@@ -959,15 +956,15 @@ mod native {
                     promotion,
                 )
             }
-            "install" => install(Path::new(get("--host-root")?)),
-            "maintain" => {
+            ProductCommand::Install => install(Path::new(get("--host-root")?)),
+            ProductCommand::Maintain => {
                 let seconds = get("--keep-seconds")?
                     .parse::<u64>()
                     .map_err(|e| e.to_string())?;
                 let removed = staging::maintain(Path::new(get("--host-root")?), seconds)?;
                 Ok(value!({"removed":removed}))
             }
-            "adopt" => {
+            ProductCommand::Adopt => {
                 let s = origin()?;
                 adopt(
                     Path::new(get("--host-root")?),
@@ -977,7 +974,6 @@ mod native {
                     values.contains_key("--replace"),
                 )
             }
-            _ => unreachable!(),
         }
     }
 }

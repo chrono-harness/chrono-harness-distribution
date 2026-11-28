@@ -422,19 +422,20 @@ fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
     let mut files = Vec::new();
     for item in fs::read_dir(path)? {
         let item = item?;
-        if item.path() == owned {
-            continue;
-        }
+        let path = item.path();
+        let marker = path == owned;
         let name = item.file_name();
         let bytes = name.as_encoded_bytes();
         let number = bytes
             .strip_prefix(b"backup-")
             .or_else(|| bytes.strip_prefix(b"payload-"));
         let fixed = matches!(bytes, b"release.json" | b"lock" | b"launcher");
-        if !removable_stage_member(item.file_type()?.is_file(), fixed, number) {
-            return Ok(false);
+        let regular = !marker && item.file_type()?.is_file();
+        match asset_identity::cleanup_entry(marker, regular, fixed, number) {
+            asset_identity::CleanupEntry::Marker => (),
+            asset_identity::CleanupEntry::Preserve => return Ok(false),
+            asset_identity::CleanupEntry::Remove => files.push(path),
         }
-        files.push(item.path());
     }
     for file in files {
         fs::remove_file(file)?;
@@ -446,7 +447,7 @@ fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn maintain(root: &Path, seconds: u64) -> NativeResult<usize> {
-    if seconds == 0 {
+    if !asset_identity::positive_retention(seconds) {
         return Err("retention must be positive".into());
     }
     let area = member_path(root, WORK)?;

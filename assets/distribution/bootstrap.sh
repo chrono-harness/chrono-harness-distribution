@@ -34,10 +34,7 @@ main() {
     case "$host_root" in /*) ;; *) host_root=./$host_root ;; esac
     host_root=$(CDPATH= cd -P "$host_root" && pwd -P) || fail 'host root must be an existing directory'
     case "$(uname -s)-$(uname -m)" in
-        Darwin-arm64|Darwin-aarch64) platform=macos-aarch64 ;;
-        Darwin-x86_64) platform=macos-x86_64 ;;
-        Linux-arm64|Linux-aarch64) platform=linux-aarch64 ;;
-        Linux-x86_64) platform=linux-x86_64 ;;
+@PLATFORMS@
         *) fail 'unsupported operating system or architecture' ;;
     esac
     case "$platform" in
@@ -51,9 +48,14 @@ main() {
     else
         fail 'sha256sum or shasum is required'
     fi
-    if [ "$mode" = install ]; then
-        verify "$host_root/.chrono-harness/distribution.json" "$lock_sha256" "$lock_size"
-    fi
+@STEPS@
+}
+
+verify_lock() {
+    verify "$host_root/.chrono-harness/distribution.json" "$lock_sha256" "$lock_size"
+}
+
+prepare_installer() {
     bootstrap_tmp=$(mktemp -d "${TMPDIR:-/tmp}/chrono-install.XXXXXXXX") || fail 'cannot create temporary directory'
     trap 'rm -rf -- "$bootstrap_tmp"' 0
     trap 'exit 129' HUP
@@ -63,22 +65,26 @@ main() {
     fetch "chrono-distribution-$platform" "$installer"
     verify "$installer" "$installer_sha256" "$installer_size"
     chmod 700 "$installer"
-    if [ "$mode" = adopt ]; then
-        fetch release.json "$bootstrap_tmp/release.json"
-        verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
-        set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
-        if [ "$source_kind" = directory ]; then
-            set -- "$@" --source-dir "$source_location"
-        else
-            set -- "$@" --base-url "$source_location" --curl "$curl"
-        fi
-        [ "$replace" = false ] || set -- "$@" --replace
-        [ -n "$tools" ] || tools=$default_tools
-        # Tool names were restricted to the release name alphabet; disable globbing.
-        set -f
-        for tool in $tools; do set -- "$@" --tool "$tool"; done
-        "$@"
+}
+
+adopt_manifest() {
+    fetch release.json "$bootstrap_tmp/release.json"
+    verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
+    set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
+    if [ "$source_kind" = directory ]; then
+        set -- "$@" --source-dir "$source_location"
+    else
+        set -- "$@" --base-url "$source_location" --curl "$curl"
     fi
+    [ "$replace" = false ] || set -- "$@" --replace
+    [ -n "$tools" ] || tools=$default_tools
+    # Tool names were restricted to the release name alphabet; disable globbing.
+    set -f
+    for tool in $tools; do set -- "$@" --tool "$tool"; done
+    "$@"
+}
+
+install_tools() {
     "$installer" install --host-root "$host_root"
 }
 
