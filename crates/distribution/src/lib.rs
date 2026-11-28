@@ -65,7 +65,7 @@ mod native {
     };
 
     pub(super) type Result<T> = std::result::Result<T, String>;
-    const LAUNCHER: &str = include_str!("../../../assets/distribution/bootstrap.sh");
+
     const LOCK_PATH: &str = ".chrono-harness/distribution.json";
     const BOOTSTRAP_PATH: &str = ".chrono-harness/install.sh";
 
@@ -757,7 +757,7 @@ mod native {
         let steps = asset_identity::launcher_steps(bound_lock.is_some())
             .map(|name| format!("    {name}"))
             .join("\n");
-        let rendered = LAUNCHER
+        let rendered = asset_identity::launcher_template()
             .replace("@PLATFORMS@", platforms.trim_end())
             .replace("@STEPS@", &steps)
             .replace("@ARGUMENTS@", &argument_cases(bound_lock.is_none()))

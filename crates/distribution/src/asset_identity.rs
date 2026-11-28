@@ -96,9 +96,13 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
     true
 }
 
+pub fn launcher_template() -> &'static str {
+    include_str!("../../../assets/distribution/bootstrap.sh")
+}
+
 /// The six accepted uname results map to four release platform keys.
 pub fn launcher_platform(os: &str, arch: &str) -> (platform: Option<&'static str>)
-    ensures platform.map(|p: &str| p@) == (
+    ensures match platform { Some(p) => Some(p@), None => None::<Seq<char>> } == (
         if os@ == "Darwin"@ && (arch@ == "arm64"@ || arch@ == "aarch64"@) { Some("macos-aarch64"@) }
         else if os@ == "Darwin"@ && arch@ == "x86_64"@ { Some("macos-x86_64"@) }
         else if os@ == "Linux"@ && (arch@ == "arm64"@ || arch@ == "aarch64"@) { Some("linux-aarch64"@) }
