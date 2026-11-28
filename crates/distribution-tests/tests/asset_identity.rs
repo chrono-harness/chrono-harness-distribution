@@ -99,9 +99,18 @@ fn only_registered_options_repeat_for_each_product_command() {
         reveal_strlit("--tool"); reveal_strlit("--input"); reveal_strlit("--replace"); reveal_strlit("--output");
         reveal_strlit("--root"); reveal_strlit("--asset-root"); reveal_strlit("--plan");
         reveal_strlit("--host-root"); reveal_strlit("--keep-seconds");
-        assert("--tool"@ != "--root"@) by { assert("--tool"@[2] != "--root"@[2]); }
+        assert("--root"@ != "--tool"@) by { assert("--root"@[2] != "--tool"@[2]); }
+        assert("--root"@ != "--input"@) by { assert("--root"@.len() != "--input"@.len()); }
+        assert("--tool"@ != "--asset-root"@) by { assert("--tool"@.len() != "--asset-root"@.len()); }
+        assert("--tool"@ != "--output"@) by { assert("--tool"@.len() != "--output"@.len()); }
         assert("--tool"@ != "--plan"@) by { assert("--tool"@[2] != "--plan"@[2]); }
-        assert("--tool"@ != "--input"@) by { assert("--tool"@.len() != "--input"@.len()); }
+        assert("--tool"@ != "--host-root"@) by { assert("--tool"@.len() != "--host-root"@.len()); }
+        assert("--replace"@ != "--input"@) by { assert("--replace"@.len() != "--input"@.len()); }
+        assert("--replace"@ != "--tool"@) by { assert("--replace"@.len() != "--tool"@.len()); }
+        assert("--output"@ != "--tool"@) by { assert("--output"@.len() != "--tool"@.len()); }
+        assert("--output"@ != "--input"@) by { assert("--output"@.len() != "--input"@.len()); }
+        assert("--keep-seconds"@ != "--input"@) by { assert("--keep-seconds"@.len() != "--input"@.len()); }
+        assert("--keep-seconds"@ != "--tool"@) by { assert("--keep-seconds"@.len() != "--tool"@.len()); }
     }
     expect(command_option(&Pack,"--root",1));
     expect(!command_option(&Pack,"--root",2));
