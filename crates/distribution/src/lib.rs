@@ -379,6 +379,32 @@ mod native {
             .map(|s| s.trim().into())
             .map_err(|e| e.to_string())
     }
+    struct PackagePublication<'a> {
+        root: &'a Path,
+        commit: &'a str,
+        stage: &'a Path,
+        output: &'a Path,
+    }
+
+    impl asset_identity::Transaction<asset_identity::PackageStep, String> for PackagePublication<'_> {
+        fn apply(&mut self, step: asset_identity::PackageStep) -> Result<bool> {
+            use asset_identity::PackageStep;
+            match step {
+                PackageStep::Clean => Ok(asset_identity::clean_source(&git(
+                    self.root,
+                    &["status", "--porcelain"],
+                )?)),
+                PackageStep::Commit => Ok(asset_identity::same_text(
+                    &git(self.root, &["rev-parse", "HEAD"])?,
+                    self.commit,
+                )),
+                PackageStep::Rename => fs::rename(self.stage, self.output)
+                    .map(|()| true)
+                    .map_err(|e| e.to_string()),
+            }
+        }
+    }
+
     /// Package only the plan's already built files from a clean, fixed source tree.
     /// Build provenance/SDK closure is a separate obligation; SHA-256 is byte identity.
     fn pack(root: &Path, assets: &Path, plan: &Path, out: &Path) -> Result<Value> {
@@ -423,12 +449,15 @@ mod native {
         };
         release(&r)?;
         write(&stage.path().join("release.json"), &r)?;
-        if !asset_identity::clean_source(&git(root, &["status", "--porcelain"])?)
-            || !asset_identity::same_text(&git(root, &["rev-parse", "HEAD"])?, &r.source_commit)
-        {
+        let mut publication = PackagePublication {
+            root,
+            commit: &r.source_commit,
+            stage: stage.path(),
+            output: out,
+        };
+        if !asset_identity::run_transaction(&asset_identity::package_steps(), &mut publication)? {
             return Err("release source changed while packaging".into());
         }
-        fs::rename(stage.path(), out).map_err(|e| e.to_string())?;
         Ok(
             value!({"platform":p,"version":r.version,"source_commit":r.source_commit,"source_tree":r.source_tree}),
         )

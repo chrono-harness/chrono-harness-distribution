@@ -149,6 +149,75 @@ pub fn promotion<'a>(from: Option<&'a String>, to: Option<&'a String>)
     }
 }
 
+/// Each adapter reports the result of the specific filesystem or Git operation.
+/// A false observation preserves the object and stops further work.
+pub trait Transaction<S: Copy, E> {
+    spec fn observations(&self) -> Seq<(S, Result<bool, E>)>;
+
+    fn apply(&mut self, step: S) -> (out: Result<bool, E>)
+        ensures self.observations() == old(self).observations().push((step, out));
+}
+
+pub open spec fn accepted_prefix<S,E>(steps: Seq<S>, trace: Seq<(S, Result<bool,E>)>, start: int, n: int) -> bool {
+    &&& start >= 0 && 0 <= n <= steps.len() && start + n <= trace.len()
+    &&& forall|i: int| 0 <= i < n ==> #[trigger] trace[start+i] == (steps[i], Ok(true))
+}
+
+pub fn run_transaction<S: Copy,E,T: Transaction<S,E>>(steps: &[S], transaction: &mut T) -> (out: Result<bool,E>)
+    ensures ({
+        let start = old(transaction).observations().len() as int;
+        let trace = transaction.observations();
+        let count = trace.len() - start;
+        &&& trace.take(start) == old(transaction).observations()
+        &&& if out == Ok(true) {
+            count == steps.len() && accepted_prefix(steps@,trace,start,count)
+        } else {
+            0 < count <= steps.len() && accepted_prefix(steps@,trace,start,count-1)
+                && trace.last() == (steps[count-1],out)
+        }
+    }),
+{
+    let ghost start = transaction.observations().len() as int;
+    let mut i=0;
+    while i < steps.len()
+        invariant i <= steps.len(),
+            transaction.observations().take(start) == old(transaction).observations(),
+            transaction.observations().len() == start + i,
+            accepted_prefix(steps@,transaction.observations(),start,i as int),
+        decreases steps.len()-i,
+    {
+        let ghost prior = transaction.observations();
+        let out = transaction.apply(steps[i]);
+        assert(transaction.observations().take(start) =~= prior.take(start));
+        assert(accepted_prefix(steps@, transaction.observations(), start, i as int));
+        match out {
+            Ok(true) => { i+=1; }
+            other => { return other; }
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone,Copy)]
+pub enum PackageStep { Clean, Commit, Rename }
+pub fn package_steps() -> (steps: [PackageStep;3])
+    ensures steps[0] is Clean, steps[1] is Commit, steps[2] is Rename,
+{ [PackageStep::Clean, PackageStep::Commit, PackageStep::Rename] }
+
+#[derive(Clone,Copy)]
+pub enum StageStep { MarkPublishing, PublishEntries, MarkPrepared, Release }
+pub fn stage_steps() -> (steps: [StageStep;4])
+    ensures steps[0] is MarkPublishing, steps[1] is PublishEntries, steps[2] is MarkPrepared, steps[3] is Release,
+{ [StageStep::MarkPublishing, StageStep::PublishEntries, StageStep::MarkPrepared, StageStep::Release] }
+
+#[derive(Clone,Copy)]
+pub enum DiscardStep { DirectoryAge, Lease, Owner, Inventory, RemoveFiles, RemoveMarker, RemoveDirectory }
+pub fn discard_steps() -> (steps: [DiscardStep;7])
+    ensures steps[0] is DirectoryAge, steps[1] is Lease, steps[2] is Owner, steps[3] is Inventory,
+        steps[4] is RemoveFiles, steps[5] is RemoveMarker, steps[6] is RemoveDirectory,
+{ [DiscardStep::DirectoryAge, DiscardStep::Lease, DiscardStep::Owner, DiscardStep::Inventory,
+   DiscardStep::RemoveFiles, DiscardStep::RemoveMarker, DiscardStep::RemoveDirectory] }
+
 pub struct OptionWord {
     pub key: usize,
     pub value: Option<usize>,
