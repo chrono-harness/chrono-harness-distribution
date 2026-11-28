@@ -446,7 +446,7 @@ fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn maintain(root: &Path, seconds: u64) -> NativeResult<usize> {
-    if seconds == 0 {
+    if !asset_identity::positive_retention(seconds) {
         return Err("retention must be positive".into());
     }
     let area = member_path(root, WORK)?;

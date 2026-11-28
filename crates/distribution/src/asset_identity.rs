@@ -31,6 +31,119 @@ pub use release::valid_release_header;
 pub use staging::append_error;
 
 verus! {
+/// Git and the filesystem provide the actual observations. A clean source is required
+/// both before reading assets and before publishing their fixed commit.
+pub fn clean_source(status: &str) -> (clean: bool)
+    ensures clean == (status@.len() == 0),
+{ status.is_empty() }
+
+pub fn same_text(a: &str, b: &str) -> (same: bool)
+    ensures same == (a@ == b@),
+{ <&str as vstd::contrib::exec_spec::ExecSpecEq>::exec_eq(a, b) }
+
+pub fn pack_plan(schema: &str, assets: usize) -> (ok: bool)
+    ensures ok == (schema@ == "chrono-release-plan/v1"@ && assets > 0),
+{ same_text(schema, "chrono-release-plan/v1") && assets > 0 }
+
+pub fn install_declaration(schema: &str, members: usize, installers: usize) -> (ok: bool)
+    ensures ok == (schema@ == "chrono-install/v1"@ && members > 0 && installers > 0),
+{ same_text(schema, "chrono-install/v1") && members > 0 && installers > 0 }
+
+pub fn absent_output(inputs: usize, exists: bool) -> (ok: bool)
+    ensures ok == (inputs > 0 && !exists),
+{ inputs > 0 && !exists }
+
+pub fn available_asset(file: &str, expected: &str, first: bool) -> (ok: bool)
+    ensures ok == (file@ == expected@ && first),
+{ same_text(file, expected) && first }
+
+pub fn directory_source(absolute: bool, directory: bool) -> (ok: bool)
+    ensures ok == (absolute && directory),
+{ absolute && directory }
+
+/// The standard library decodes the literal HTTPS prefix; inspect the entire remaining
+/// original byte slice, including authority and path, for the excluded delimiters.
+pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
+    ensures ok == (curl@.len() > 0 && suffix.is_some() && suffix.unwrap().len() > 0
+        && forall|i:int| 0 <= i < suffix.unwrap().len() ==> {
+            let b = #[trigger] suffix.unwrap()@[i];
+            b != 63 && b != 35 && b != 10 && b != 13 && b != 64
+        }),
+{
+    let Some(bytes) = suffix else { return false; };
+    if bytes.is_empty() || curl.is_empty() { return false; }
+    for i in 0..bytes.len()
+        invariant forall|j:int| 0 <= j < i ==> {
+            let b = #[trigger] bytes@[j]; b != 63 && b != 35 && b != 10 && b != 13 && b != 64
+        },
+    {
+        let b=bytes[i];
+        if b == 63 || b == 35 || b == 10 || b == 13 || b == 64 { return false; }
+    }
+    true
+}
+
+pub enum SourceMode { Directory, Https, Invalid }
+pub fn source_mode(directory: bool, url: bool, curl: bool) -> (choice: SourceMode)
+    ensures (choice is Directory) == (directory && !url && !curl),
+        (choice is Https) == (!directory && url),
+{
+    if directory && !url && !curl { SourceMode::Directory }
+    else if !directory && url { SourceMode::Https } else { SourceMode::Invalid }
+}
+
+pub fn promotion<'a>(from: Option<&'a String>, to: Option<&'a String>)
+    -> (choice: Result<Option<(&'a String, &'a String)>, ()>)
+    ensures choice == match (from,to) {
+        (None,None) => Ok(None), (Some(a),Some(b)) => Ok(Some((a,b))), _ => Err(()),
+    },
+{
+    match (from,to) {
+        (None,None) => Ok(None), (Some(a),Some(b)) => Ok(Some((a,b))), _ => Err(()),
+    }
+}
+
+pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain }
+pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
+    ensures match cmd {
+        Some(ProductCommand::Pack) => name@ == "pack"@,
+        Some(ProductCommand::Assemble) => name@ == "assemble"@,
+        Some(ProductCommand::Adopt) => name@ == "adopt"@,
+        Some(ProductCommand::Install) => name@ == "install"@,
+        Some(ProductCommand::Maintain) => name@ == "maintain"@,
+        None => name@ != "pack"@ && name@ != "assemble"@ && name@ != "adopt"@
+            && name@ != "install"@ && name@ != "maintain"@,
+    },
+{
+    if same_text(name,"pack") { Some(ProductCommand::Pack) }
+    else if same_text(name,"assemble") { Some(ProductCommand::Assemble) }
+    else if same_text(name,"adopt") { Some(ProductCommand::Adopt) }
+    else if same_text(name,"install") { Some(ProductCommand::Install) }
+    else if same_text(name,"maintain") { Some(ProductCommand::Maintain) }
+    else { None }
+}
+
+pub fn positive_retention(seconds: u64) -> (ok: bool)
+    ensures ok == (seconds > 0),
+{ seconds > 0 }
+
+pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: bool)
+    ensures ok == ((count == 1 || key@ == "--input"@ || key@ == "--tool"@) && match cmd {
+        ProductCommand::Pack => key@ == "--root"@ || key@ == "--asset-root"@ || key@ == "--plan"@ || key@ == "--output"@,
+        ProductCommand::Assemble => key@ == "--input"@ || key@ == "--output"@ || key@ == "--source-dir"@ || key@ == "--base-url"@ || key@ == "--curl"@ || key@ == "--from-version"@ || key@ == "--version"@,
+        ProductCommand::Adopt => key@ == "--host-root"@ || key@ == "--manifest"@ || key@ == "--source-dir"@ || key@ == "--base-url"@ || key@ == "--curl"@ || key@ == "--tool"@ || key@ == "--replace"@,
+        ProductCommand::Install => key@ == "--host-root"@,
+        ProductCommand::Maintain => key@ == "--host-root"@ || key@ == "--keep-seconds"@,
+    }),
+{
+    (count == 1 || same_text(key,"--input") || same_text(key,"--tool")) && match cmd {
+        ProductCommand::Pack => same_text(key,"--root") || same_text(key,"--asset-root") || same_text(key,"--plan") || same_text(key,"--output"),
+        ProductCommand::Assemble => same_text(key,"--input") || same_text(key,"--output") || same_text(key,"--source-dir") || same_text(key,"--base-url") || same_text(key,"--curl") || same_text(key,"--from-version") || same_text(key,"--version"),
+        ProductCommand::Adopt => same_text(key,"--host-root") || same_text(key,"--manifest") || same_text(key,"--source-dir") || same_text(key,"--base-url") || same_text(key,"--curl") || same_text(key,"--tool") || same_text(key,"--replace"),
+        ProductCommand::Install => same_text(key,"--host-root"),
+        ProductCommand::Maintain => same_text(key,"--host-root") || same_text(key,"--keep-seconds"),
+    }
+}
 
 /// Identity of the regular inode reported for the operation marker and this host's gate.
 pub fn same_install_file(left_regular: bool, left_dev: u64, left_ino: u64,
