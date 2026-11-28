@@ -374,75 +374,138 @@ impl Stage {
 
     pub(crate) fn publish(self, root: &Path, entries: &[(PathBuf, String)]) -> NativeResult<()> {
         let owned = self.path.join(PREPARED);
-        let recovery = self.path.join(PUBLISHING);
-        fs::rename(&owned, &recovery).map_err(|e| e.to_string())?;
-        super::publish(root, &self.path, entries)
-            .map_err(|e| format!("{e}; recovery directory: {}", self.path.display()))?;
-        fs::rename(recovery, owned).map_err(|e| e.to_string())?;
-        drop(self.reader);
-        discard(
-            &self.path,
-            &self.path.parent().unwrap().join("gate"),
-            Duration::ZERO,
-        )
-        .map_err(|e| e.to_string())?;
+        let publishing = self.path.join(PUBLISHING);
+        let mut publisher = StagePublication {
+            path: self.path,
+            reader: Some(self.reader),
+            owned,
+            publishing,
+            root,
+            entries,
+        };
+        asset_identity::run_transaction(&asset_identity::stage_steps(), &mut publisher)?;
         Ok(())
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir()
-        || !asset_identity::install_stage_expired(
-            keep.as_secs(),
-            meta.modified()?
-                .elapsed()
-                .ok()
-                .map(|elapsed| elapsed.as_secs()),
-        )
-    {
-        return Ok(false);
-    }
-    let lease = File::open(path)?;
-    match lease.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Ok(false),
-        Err(fs::TryLockError::Error(e)) => return Err(e),
-    }
-    let owned = path.join(PREPARED);
-    let marker = match fs::symlink_metadata(&owned) {
-        Ok(marker) => marker,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    if !same_file(&fs::metadata(gate)?, &marker) {
-        return Ok(false);
-    }
-    let mut files = Vec::new();
-    for item in fs::read_dir(path)? {
-        let item = item?;
-        let path = item.path();
-        let marker = path == owned;
-        let name = item.file_name();
-        let bytes = name.as_encoded_bytes();
-        let number = bytes
-            .strip_prefix(b"backup-")
-            .or_else(|| bytes.strip_prefix(b"payload-"));
-        let fixed = matches!(bytes, b"release.json" | b"lock" | b"launcher");
-        let regular = !marker && item.file_type()?.is_file();
-        match asset_identity::cleanup_entry(marker, regular, fixed, number) {
-            asset_identity::CleanupEntry::Marker => (),
-            asset_identity::CleanupEntry::Preserve => return Ok(false),
-            asset_identity::CleanupEntry::Remove => files.push(path),
+struct StagePublication<'a> {
+    path: PathBuf,
+    reader: Option<File>,
+    owned: PathBuf,
+    publishing: PathBuf,
+    root: &'a Path,
+    entries: &'a [(PathBuf, String)],
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl asset_identity::Transaction<asset_identity::StageStep, String> for StagePublication<'_> {
+    fn apply(&mut self, step: asset_identity::StageStep) -> NativeResult<bool> {
+        use asset_identity::StageStep;
+        match step {
+            StageStep::MarkPublishing => {
+                fs::rename(&self.owned, &self.publishing).map_err(|e| e.to_string())?
+            }
+            StageStep::PublishEntries => super::publish(self.root, &self.path, self.entries)
+                .map_err(|e| format!("{e}; recovery directory: {}", self.path.display()))?,
+            StageStep::MarkPrepared => {
+                fs::rename(&self.publishing, &self.owned).map_err(|e| e.to_string())?
+            }
+            StageStep::Release => {
+                drop(self.reader.take());
+                discard(
+                    &self.path,
+                    &self.path.parent().unwrap().join("gate"),
+                    Duration::ZERO,
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
+        Ok(true)
     }
-    for file in files {
-        fs::remove_file(file)?;
+}
+
+#[cfg(not(verus_keep_ghost))]
+struct StageDiscard<'a> {
+    path: &'a Path,
+    gate: &'a Path,
+    keep: Duration,
+    owned: PathBuf,
+    lease: Option<File>,
+    files: Vec<PathBuf>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for StageDiscard<'_> {
+    fn apply(&mut self, step: asset_identity::DiscardStep) -> io::Result<bool> {
+        use asset_identity::DiscardStep;
+        match step {
+            DiscardStep::DirectoryAge => {
+                let meta = fs::symlink_metadata(self.path)?;
+                return Ok(meta.is_dir()
+                    && asset_identity::install_stage_expired(
+                        self.keep.as_secs(),
+                        meta.modified()?.elapsed().ok().map(|age| age.as_secs()),
+                    ));
+            }
+            DiscardStep::Lease => {
+                let lease = File::open(self.path)?;
+                match lease.try_lock() {
+                    Ok(()) => self.lease = Some(lease),
+                    Err(fs::TryLockError::WouldBlock) => return Ok(false),
+                    Err(fs::TryLockError::Error(e)) => return Err(e),
+                }
+            }
+            DiscardStep::Owner => {
+                let marker = match fs::symlink_metadata(&self.owned) {
+                    Ok(marker) => marker,
+                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+                    Err(e) => return Err(e),
+                };
+                return Ok(same_file(&fs::metadata(self.gate)?, &marker));
+            }
+            DiscardStep::Inventory => {
+                for item in fs::read_dir(self.path)? {
+                    let item = item?;
+                    let path = item.path();
+                    let marker = path == self.owned;
+                    let name = item.file_name();
+                    let bytes = name.as_encoded_bytes();
+                    let number = bytes
+                        .strip_prefix(b"backup-")
+                        .or_else(|| bytes.strip_prefix(b"payload-"));
+                    let fixed = matches!(bytes, b"release.json" | b"lock" | b"launcher");
+                    let regular = !marker && item.file_type()?.is_file();
+                    match asset_identity::cleanup_entry(marker, regular, fixed, number) {
+                        asset_identity::CleanupEntry::Marker => (),
+                        asset_identity::CleanupEntry::Preserve => return Ok(false),
+                        asset_identity::CleanupEntry::Remove => self.files.push(path),
+                    }
+                }
+            }
+            DiscardStep::RemoveFiles => {
+                for file in &self.files {
+                    fs::remove_file(file)?;
+                }
+            }
+            DiscardStep::RemoveMarker => fs::remove_file(&self.owned)?,
+            DiscardStep::RemoveDirectory => fs::remove_dir(self.path)?,
+        }
+        Ok(true)
     }
-    fs::remove_file(owned)?;
-    fs::remove_dir(path)?;
-    Ok(true)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
+    let mut stage = StageDiscard {
+        path,
+        gate,
+        keep,
+        owned: path.join(PREPARED),
+        lease: None,
+        files: Vec::new(),
+    };
+    asset_identity::run_transaction(&asset_identity::discard_steps(), &mut stage)
 }
 
 #[cfg(not(verus_keep_ghost))]

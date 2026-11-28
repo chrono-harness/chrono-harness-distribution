@@ -1,5 +1,5 @@
 {
-  "template_sha256": "397bd0270f41399e3af39edecb98f10e372b52a66d09461f973f0cd29dd38ffe",
+  "template_sha256": "59a197c91952ca8ba50f26c86dae5c5268d2580c404f8462ef02cbb1f4ee6383",
   "modes": [
     "install",
     "adopt"
@@ -14,5 +14,18 @@
   "steps": {
     "install": "    verify_lock\n    prepare_installer\n    install_tools",
     "adopt": "    prepare_installer\n    adopt_manifest\n    install_tools"
-  }
+  },
+  "words": "            --host-root) option=host; seen=$host_seen ;;\n            --tool) option=tool; seen=false ;;\n            --replace) option=replace; seen=$replace ;;",
+  "name_bytes": ".0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz-",
+  "hash_tools": "        true:true) hash_tool=sha256sum; hash_flags=; hash_value= ;;\n        true:false) hash_tool=sha256sum; hash_flags=; hash_value= ;;\n        false:true) hash_tool=shasum; hash_flags=-a; hash_value=256 ;;\n        false:false) fail 'sha256sum or shasum is required' ;;",
+  "selection": "        false:) tools=$default_tools ;;\n        false:supplied) : ;;\n        true:) set -- \"$@\" --replace; tools=$default_tools ;;\n        true:supplied) set -- \"$@\" --replace ;;",
+  "source_args": {
+    "directory": "    set -- \"$@\" --source-dir \"$source_location\"",
+    "https": "    set -- \"$@\" --base-url \"$source_location\" --curl \"$curl\""
+  },
+  "fetch": {
+    "directory": "    cp -- \"$source_location/$1\" \"$2\"",
+    "https": "    \"$curl\" --disable --fail --location --silent --show-error \\\n        --proto '=https' --proto-redir '=https' --connect-timeout 30 --max-time 300 \\\n        --output \"$2\" --url \"${source_location%/}/$1\""
+  },
+  "integrity": "    [ -f \"$1\" ] || fail \"missing file: $1\"\n    actual_size=$(wc -c < \"$1\")\n    [ \"$actual_size\" -eq \"$3\" ] || fail \"integrity mismatch: $1\"\n    actual_hash=$(\"$hash_tool\" ${hash_flags:+\"$hash_flags\"} ${hash_value:+\"$hash_value\"} < \"$1\")\n    [ \"${actual_hash%% *}\" = \"$2\" ] || fail \"integrity mismatch: $1\""
 }

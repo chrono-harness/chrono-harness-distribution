@@ -3,7 +3,7 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
 #[path = "main.rs"]
@@ -149,6 +149,180 @@ pub fn promotion<'a>(from: Option<&'a String>, to: Option<&'a String>)
     }
 }
 
+/// Each adapter reports the result of the specific filesystem or Git operation.
+/// A false observation preserves the object and stops further work.
+pub trait Transaction<S: Copy, E> {
+    spec fn observations(&self) -> Seq<(S, Result<bool, E>)>;
+
+    fn apply(&mut self, step: S) -> (out: Result<bool, E>)
+        ensures self.observations() == old(self).observations().push((step, out));
+}
+
+pub open spec fn accepted_prefix<S,E>(steps: Seq<S>, trace: Seq<(S, Result<bool,E>)>, start: int, n: int) -> bool {
+    &&& start >= 0 && 0 <= n <= steps.len() && start + n <= trace.len()
+    &&& forall|i: int| 0 <= i < n ==> #[trigger] trace[start+i] == (steps[i], Ok::<bool,E>(true))
+}
+
+pub fn run_transaction<S: Copy,E,T: Transaction<S,E>>(steps: &[S], transaction: &mut T) -> (out: Result<bool,E>)
+    ensures ({
+        let start = old(transaction).observations().len() as int;
+        let trace = transaction.observations();
+        let count = trace.len() - start;
+        &&& trace.take(start) == old(transaction).observations()
+        &&& if out == Ok::<bool,E>(true) {
+            count == steps.len() && accepted_prefix(steps@,trace,start,count)
+        } else {
+            0 < count <= steps.len() && accepted_prefix(steps@,trace,start,count-1)
+                && trace.last() == (steps[count-1],out)
+        }
+    }),
+{
+    let ghost start = transaction.observations().len() as int;
+    let mut i=0;
+    while i < steps.len()
+        invariant i <= steps.len(),
+            transaction.observations().take(start) == old(transaction).observations(),
+            transaction.observations().len() == start + i,
+            accepted_prefix(steps@,transaction.observations(),start,i as int),
+        decreases steps.len()-i,
+    {
+        let ghost prior = transaction.observations();
+        let out = transaction.apply(steps[i]);
+        assert(transaction.observations().take(start) =~= prior.take(start));
+        assert(accepted_prefix(steps@, transaction.observations(), start, i as int));
+        match out {
+            Ok(true) => { i+=1; }
+            other => { return other; }
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Clone,Copy)]
+pub enum PackageStep { Clean, Commit, Rename }
+pub fn package_steps() -> (steps: [PackageStep;3])
+    ensures steps[0] is Clean, steps[1] is Commit, steps[2] is Rename,
+{ [PackageStep::Clean, PackageStep::Commit, PackageStep::Rename] }
+
+#[derive(Clone,Copy)]
+pub enum StageStep { MarkPublishing, PublishEntries, MarkPrepared, Release }
+pub fn stage_steps() -> (steps: [StageStep;4])
+    ensures steps[0] is MarkPublishing, steps[1] is PublishEntries, steps[2] is MarkPrepared, steps[3] is Release,
+{ [StageStep::MarkPublishing, StageStep::PublishEntries, StageStep::MarkPrepared, StageStep::Release] }
+
+#[derive(Clone,Copy)]
+pub enum DiscardStep { DirectoryAge, Lease, Owner, Inventory, RemoveFiles, RemoveMarker, RemoveDirectory }
+pub fn discard_steps() -> (steps: [DiscardStep;7])
+    ensures steps[0] is DirectoryAge, steps[1] is Lease, steps[2] is Owner, steps[3] is Inventory,
+        steps[4] is RemoveFiles, steps[5] is RemoveMarker, steps[6] is RemoveDirectory,
+{ [DiscardStep::DirectoryAge, DiscardStep::Lease, DiscardStep::Owner, DiscardStep::Inventory,
+   DiscardStep::RemoveFiles, DiscardStep::RemoveMarker, DiscardStep::RemoveDirectory] }
+
+pub struct OptionWord {
+    pub key: usize,
+    pub value: Option<usize>,
+}
+
+pub open spec fn follows(words: Seq<String>, parsed: Seq<OptionWord>, stop: int) -> bool {
+    &&& 1 <= stop <= words.len()
+    &&& (parsed.len() == 0 ==> stop == 1)
+    &&& forall|i: int| 0 <= i < parsed.len() ==> {
+        let entry = #[trigger] parsed[i];
+        let next = if i + 1 < parsed.len() { parsed[i+1].key as int } else { stop };
+        &&& 1 <= entry.key < stop
+        &&& i == 0 ==> entry.key == 1
+        &&& if words[entry.key as int]@ == "--replace"@ {
+            entry.value.is_none() && next == entry.key + 1
+        } else {
+            entry.value.is_some() && entry.value.unwrap() == entry.key + 1 && next == entry.key + 2
+        }
+    }
+}
+
+/// Preserve command spelling until all option values have been consumed.
+/// Returning indices keeps the native map's original keys and values.
+pub fn option_words(words: &[String]) -> (result: Result<Vec<OptionWord>, usize>)
+    requires words.len() > 0,
+    ensures match result {
+        Ok(entries) => follows(words@, entries@, words.len() as int),
+        Err(index) => index + 1 == words.len() && words[index as int]@ != "--replace"@
+            && exists|prefix: Seq<OptionWord>| follows(words@, prefix, index as int),
+    },
+{
+    let mut entries: Vec<OptionWord> = Vec::new();
+    let mut at = 1usize;
+    while at < words.len()
+        invariant 1 <= at <= words.len(), follows(words@, entries@, at as int),
+        decreases words.len() - at,
+    {
+        let key = at;
+        let flag = same_text(words[key].as_str(), "--replace");
+        at += 1;
+        let value = if flag { None } else {
+            if at == words.len() {
+                assert(exists|prefix: Seq<OptionWord>| follows(words@, prefix, key as int)) by {
+                    assert(follows(words@, entries@, key as int));
+                }
+                return Err(key);
+            }
+            let value = at;
+            at += 1;
+            Some(value)
+        };
+        let ghost before = entries@;
+        entries.push(OptionWord { key, value });
+        assert forall|i: int| 0 <= i < before.len() implies
+            #[trigger] entries@[i].key == before[i].key by {
+            assert(entries@[i] == before[i]);
+        }
+        assert(follows(words@, entries@, at as int)) by {
+            assert forall|i: int| 0 <= i < entries.len() implies {
+                let entry = #[trigger] entries@[i];
+                let next = if i + 1 < entries.len() { entries@[i+1].key as int } else { at as int };
+                &&& 1 <= entry.key < at
+                &&& i == 0 ==> entry.key == 1
+                &&& if words[entry.key as int]@ == "--replace"@ {
+                    entry.value.is_none() && next == entry.key + 1
+                } else {
+                    entry.value.is_some() && entry.value.unwrap() == entry.key + 1 && next == entry.key + 2
+                }
+            } by {
+                if i < before.len() {
+                    assert(entries@[i] == before[i]);
+                    if i+1 < before.len() { assert(entries@[i+1] == before[i+1]); }
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+pub fn installer_name() -> (name: &'static str)
+    ensures name@ == "chrono-distribution"@,
+{ "chrono-distribution" }
+
+pub enum Destination { Accepted, Prefix, Name, Duplicate }
+
+/// Observe both the entire raw destination and the actual membership insertion.
+pub fn destination(raw: &[u8], first: bool) -> (result: Destination)
+    ensures ({
+        let prefix = ".chrono-harness/bin/".spec_bytes();
+        let prefixed = raw.len() >= prefix.len() && raw@.take(prefix.len() as int) == prefix;
+        let named = release_name(raw@.skip(prefix.len() as int));
+        &&& (result is Prefix) == !prefixed
+        &&& (result is Name) == (prefixed && !named)
+        &&& (result is Duplicate) == (prefixed && named && !first)
+        &&& (result is Accepted) == (prefixed && named && first)
+    }),
+{
+    let prefix = ".chrono-harness/bin/".as_bytes();
+    if raw.len() < prefix.len() { return Destination::Prefix; }
+    let (head,leaf) = raw.split_at(prefix.len());
+    if !same_adoption_contents(head,prefix) { return Destination::Prefix; }
+    if !valid_name(leaf) { return Destination::Name; }
+    if !first { Destination::Duplicate } else { Destination::Accepted }
+}
+
 pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain }
 pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     ensures match cmd {
@@ -251,6 +425,51 @@ pub fn install_stage_expired(keep: u64, elapsed: Option<u64>) -> (ready: bool)
 {
     match elapsed {Some(age) => age >= keep, None => false}
 }
+
+pub fn launcher_word(raw: &str) -> (option: LauncherOption)
+    ensures (option is Host) == (raw@ == "--host-root"@),
+        (option is Tool) == (raw@ == "--tool"@),
+        (option is Replace) == (raw@ == "--replace"@),
+{
+    proof {
+        reveal_strlit("--host-root"); reveal_strlit("--tool"); reveal_strlit("--replace");
+        assert("--host-root"@.len() != "--tool"@.len());
+        assert("--host-root"@.len() != "--replace"@.len());
+        assert("--tool"@.len() != "--replace"@.len());
+    }
+    if same_text(raw,"--host-root") { LauncherOption::Host }
+    else if same_text(raw,"--tool") { LauncherOption::Tool }
+    else if same_text(raw,"--replace") { LauncherOption::Replace }
+    else { LauncherOption::Unknown }
+}
+
+pub fn allowed_name_byte(b: u8) -> (ok: bool)
+    ensures ok == name_byte(b),
+{ (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
+    || b == 46 || b == 45 || b == 95 }
+
+pub enum HashTool { Sha256sum, Shasum, Missing }
+pub fn hash_tool(sha256sum: bool, shasum: bool) -> (out: HashTool)
+    ensures (out is Sha256sum) == sha256sum, (out is Shasum) == (!sha256sum && shasum),
+        (out is Missing) == (!sha256sum && !shasum),
+{
+    if sha256sum { HashTool::Sha256sum } else if shasum { HashTool::Shasum } else { HashTool::Missing }
+}
+
+pub enum LauncherSource { Directory, Https }
+pub fn launcher_source(directory: bool) -> (out: LauncherSource)
+    ensures (out is Directory) == directory, (out is Https) == !directory,
+{ if directory { LauncherSource::Directory } else { LauncherSource::Https } }
+
+pub fn adopt_arguments(replace: bool, supplied_tools: bool) -> (selection: (bool,bool))
+    ensures selection == (replace,!supplied_tools),
+{ (replace,!supplied_tools) }
+
+#[derive(Clone,Copy)]
+pub enum IntegrityStep { Regular, Size, Digest }
+pub fn integrity_steps() -> (checks: [IntegrityStep;3])
+    ensures checks[0] is Regular, checks[1] is Size, checks[2] is Digest,
+{ [IntegrityStep::Regular,IntegrityStep::Size,IntegrityStep::Digest] }
 
 /// The installer classifies raw argv words and its two previously-seen flags.
 #[derive(Clone, Copy)]
@@ -421,8 +640,7 @@ pub fn valid_name(s: &[u8]) -> (valid: bool)
         decreases s.len() - i,
     {
         let b = s[i];
-        if !((48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
-            || b == 46 || b == 45 || b == 95) { return false; }
+        if !allowed_name_byte(b) { return false; }
         i += 1;
     }
     true
