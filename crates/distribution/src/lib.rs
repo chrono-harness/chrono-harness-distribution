@@ -245,9 +245,10 @@ mod native {
         name(&r.version)?;
         let mut files = BTreeSet::new();
         let mut members: Option<Vec<&String>> = None;
+        let installer = asset_identity::installer_name().to_owned();
         for (p, tools) in &r.platforms {
             name(p)?;
-            if !tools.contains_key(asset_identity::installer_name()) {
+            if asset_identity::platform_available(tools, &installer) {
                 return Err("release has no installer".into());
             }
             let names: Vec<_> = tools.keys().collect();

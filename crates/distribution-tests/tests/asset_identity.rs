@@ -191,8 +191,6 @@ struct PhaseProbe {
 impl policy::Transaction<u8,u8> for PhaseProbe {
     closed spec fn observations(&self) -> Seq<(u8,Result<bool,u8>)> { self.log@ }
     fn apply(&mut self, stage: u8) -> (result: Result<bool,u8>)
-        ensures result == (if stage == old(self).fail { Err(stage) } else { Ok(stage != old(self).preserve) }),
-            self.fail == old(self).fail, self.preserve == old(self).preserve,
     {
         let result = if stage == self.fail { Err(stage) } else { Ok(stage != self.preserve) };
         self.log.push((stage,result));
@@ -213,12 +211,29 @@ fn transaction_stage_plans_preserve_first_false_and_error() {
         && matches!(d[2],DiscardStep::Owner) && matches!(d[3],DiscardStep::Inventory)
         && matches!(d[4],DiscardStep::RemoveFiles) && matches!(d[5],DiscardStep::RemoveMarker)
         && matches!(d[6],DiscardStep::RemoveDirectory));
-    let mut probe=PhaseProbe { log:Vec::new(),preserve:2,fail:3 };
-    let first=policy::run_transaction(&[1u8,2,3],&mut probe);
-    // The generic interface guarantees prefix and order; concrete return values are also checked natively.
-    match first {
-        Ok(false) => { expect(probe.log.len() > 0); }
-        _ => {}
+
+}
+
+/// A failure/preservation in the first four reclaim observations cannot remove anything.
+fn reclamation_stops_before_unapproved_deletion<E,T:policy::Transaction<policy::DiscardStep,E>>(transaction:&mut T) {
+    let ghost start = transaction.observations().len() as int;
+    let steps = policy::discard_steps();
+    let result = policy::run_transaction(&steps,transaction);
+    let ghost trace = transaction.observations();
+    proof {
+        if trace.len() > start+4 {
+            assert(policy::accepted_prefix(steps@,trace,start,4));
+            assert(trace[start] == (policy::DiscardStep::DirectoryAge, Ok::<bool,E>(true)));
+            assert(trace[start+1] == (policy::DiscardStep::Lease, Ok::<bool,E>(true)));
+            assert(trace[start+2] == (policy::DiscardStep::Owner, Ok::<bool,E>(true)));
+            assert(trace[start+3] == (policy::DiscardStep::Inventory, Ok::<bool,E>(true)));
+        }
+        if result == Ok::<bool,E>(true) {
+            assert(trace.len() == start+7);
+            assert(trace[start+4] == (policy::DiscardStep::RemoveFiles, Ok::<bool,E>(true)));
+            assert(trace[start+5] == (policy::DiscardStep::RemoveMarker, Ok::<bool,E>(true)));
+            assert(trace[start+6] == (policy::DiscardStep::RemoveDirectory, Ok::<bool,E>(true)));
+        }
     }
 }
 
@@ -262,7 +277,7 @@ fn missing_values_follow_the_complete_original_option_stream() {
             expect(entries.len() > 0);
             expect(entries[0].key == 1 && entries[0].value.is_none());
         }
-        Err(_) => { }
+        Err(_) => { expect(false); }
     }
 }
 
