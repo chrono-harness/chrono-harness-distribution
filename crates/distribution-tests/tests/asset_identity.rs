@@ -114,6 +114,13 @@ fn only_registered_options_repeat_for_each_product_command() {
     expect(!command_option(&Install,"--tool",1));
     expect(command_option(&Maintain,"--keep-seconds",1));
     expect(!command_option(&Maintain,"--keep-seconds",2));
+    use policy::CleanupEntry;
+    expect(matches!(policy::cleanup_entry(true,false,false,None),CleanupEntry::Marker));
+    expect(matches!(policy::cleanup_entry(false,true,true,None),CleanupEntry::Remove));
+    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[48u8])),CleanupEntry::Remove));
+    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[])),CleanupEntry::Preserve));
+    expect(matches!(policy::cleanup_entry(false,false,true,None),CleanupEntry::Preserve));
+    expect(matches!(policy::cleanup_entry(false,true,false,None),CleanupEntry::Preserve));
     expect(!policy::positive_retention(0));
     expect(policy::positive_retention(1));
 }

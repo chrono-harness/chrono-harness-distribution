@@ -78,7 +78,10 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
         },
     {
         let b=bytes[i];
-        if b == 63 || b == 35 || b == 10 || b == 13 || b == 64 { return false; }
+        if b == 63 || b == 35 || b == 10 || b == 13 || b == 64 {
+            assert(suffix.unwrap()@[i as int] == b);
+            return false;
+        }
     }
     true
 }
@@ -121,6 +124,22 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     else if same_text(name,"install") { Some(ProductCommand::Install) }
     else if same_text(name,"maintain") { Some(ProductCommand::Maintain) }
     else { None }
+}
+
+/// Inspected in directory order; no deletion starts until every member was accepted.
+pub enum CleanupEntry { Marker, Remove, Preserve }
+
+pub fn cleanup_entry(marker: bool, regular: bool, fixed: bool, number: Option<&[u8]>)
+    -> (action: CleanupEntry)
+    ensures (action is Marker) == marker,
+        (action is Remove) == (!marker && regular && (fixed || match number {
+            Some(n) => n.len() > 0 && forall|i:int| 0 <= i < n.len() ==> 48 <= #[trigger] n[i] <= 57,
+            None => false,
+        })),
+{
+    if marker { CleanupEntry::Marker }
+    else if removable_stage_member(regular,fixed,number) { CleanupEntry::Remove }
+    else { CleanupEntry::Preserve }
 }
 
 pub fn positive_retention(seconds: u64) -> (ok: bool)
