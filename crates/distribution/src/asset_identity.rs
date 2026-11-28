@@ -39,7 +39,7 @@ pub fn clean_source(status: &str) -> (clean: bool)
 
 pub fn same_text(a: &str, b: &str) -> (same: bool)
     ensures same == (a@ == b@),
-{ <&str as vstd::contrib::exec_spec::ExecSpecEq>::exec_eq(a, b) }
+{ a.eq(b) }
 
 pub fn pack_plan(schema: &str, assets: usize) -> (ok: bool)
     ensures ok == (schema@ == "chrono-release-plan/v1"@ && assets > 0),
