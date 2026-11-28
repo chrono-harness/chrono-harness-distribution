@@ -39,7 +39,13 @@ pub fn clean_source(status: &str) -> (clean: bool)
 
 pub fn same_text(a: &str, b: &str) -> (same: bool)
     ensures same == (a@ == b@),
-{ a.eq(b) }
+{
+    proof {
+        vstd::utf8::encode_utf8_decode_utf8(a@);
+        vstd::utf8::encode_utf8_decode_utf8(b@);
+    }
+    same_adoption_contents(a.as_bytes(), b.as_bytes())
+}
 
 pub fn pack_plan(schema: &str, assets: usize) -> (ok: bool)
     ensures ok == (schema@ == "chrono-release-plan/v1"@ && assets > 0),
