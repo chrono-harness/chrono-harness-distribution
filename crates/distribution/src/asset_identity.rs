@@ -72,16 +72,20 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
 {
     let Some(bytes) = suffix else { return false; };
     if bytes.is_empty() || curl.is_empty() { return false; }
-    for i in 0..bytes.len()
-        invariant forall|j:int| 0 <= j < i ==> {
-            let b = #[trigger] bytes@[j]; b != 63 && b != 35 && b != 10 && b != 13 && b != 64
-        },
+    let mut i=0;
+    while i < bytes.len()
+        invariant i <= bytes.len(), suffix == Some(bytes), curl@.len() > 0, bytes.len() > 0,
+            forall|j:int| 0 <= j < i ==> {
+                let b = #[trigger] bytes@[j]; b != 63 && b != 35 && b != 10 && b != 13 && b != 64
+            },
+        decreases bytes.len() - i,
     {
         let b=bytes[i];
         if b == 63 || b == 35 || b == 10 || b == 13 || b == 64 {
             assert(suffix.unwrap()@[i as int] == b);
             return false;
         }
+        i += 1;
     }
     true
 }
