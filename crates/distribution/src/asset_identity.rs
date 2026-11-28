@@ -297,6 +297,10 @@ pub fn option_words(words: &[String]) -> (result: Result<Vec<OptionWord>, usize>
     Ok(entries)
 }
 
+pub fn installer_name() -> (name: &'static str)
+    ensures name@ == "chrono-distribution"@,
+{ "chrono-distribution" }
+
 pub enum Destination { Accepted, Prefix, Name, Duplicate }
 
 /// Observe both the entire raw destination and the actual membership insertion.
@@ -427,6 +431,12 @@ pub fn launcher_word(raw: &str) -> (option: LauncherOption)
         (option is Tool) == (raw@ == "--tool"@),
         (option is Replace) == (raw@ == "--replace"@),
 {
+    proof {
+        reveal_strlit("--host-root"); reveal_strlit("--tool"); reveal_strlit("--replace");
+        assert("--host-root"@.len() != "--tool"@.len());
+        assert("--host-root"@.len() != "--replace"@.len());
+        assert("--tool"@.len() != "--replace"@.len());
+    }
     if same_text(raw,"--host-root") { LauncherOption::Host }
     else if same_text(raw,"--tool") { LauncherOption::Tool }
     else if same_text(raw,"--replace") { LauncherOption::Replace }

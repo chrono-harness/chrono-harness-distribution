@@ -247,7 +247,7 @@ mod native {
         let mut members: Option<Vec<&String>> = None;
         for (p, tools) in &r.platforms {
             name(p)?;
-            if !tools.contains_key("chrono-distribution") {
+            if !tools.contains_key(asset_identity::installer_name()) {
                 return Err("release has no installer".into());
             }
             let names: Vec<_> = tools.keys().collect();
@@ -418,7 +418,7 @@ mod native {
         }
         let commit = git(root, &["rev-parse", "HEAD"])?;
         let tree = git(root, &["rev-parse", "HEAD^{tree}"])?;
-        if out.exists() {
+        if !asset_identity::absent_output(1, out.exists()) {
             return Err("release output already exists".into());
         }
         let parent = out.parent().ok_or("output has no parent")?;
