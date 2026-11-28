@@ -302,12 +302,19 @@ mod native {
         let mut destinations = BTreeSet::new();
         for (n, dst) in &l.install {
             name(n)?;
-            let Some(leaf) = dst.strip_prefix(".chrono-harness/bin/") else {
-                return Err("tools must install under .chrono-harness/bin/".into());
-            };
-            name(leaf)?;
-            if !destinations.insert(dst) {
-                return Err("duplicate install destination".into());
+            use asset_identity::Destination;
+            match asset_identity::destination(dst.as_bytes(), destinations.insert(dst)) {
+                Destination::Accepted => (),
+                Destination::Prefix => {
+                    return Err("tools must install under .chrono-harness/bin/".into());
+                }
+                Destination::Name => {
+                    return Err(format!(
+                        "invalid release name: {:?}",
+                        &dst[".chrono-harness/bin/".len()..]
+                    ));
+                }
+                Destination::Duplicate => return Err("duplicate install destination".into()),
             }
         }
         for (p, a) in &l.installers {
@@ -879,19 +886,17 @@ mod native {
         }
         let command = args.first().ok_or("expected pack/assemble/adopt/install")?;
         let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut i = 1;
-        while i < args.len() {
-            let key = &args[i];
-            if asset_identity::same_text(key, "--replace") {
-                values.entry(key.clone()).or_default().push("true".into());
-                i += 1;
-            } else {
-                let val = args
-                    .get(i + 1)
-                    .ok_or_else(|| format!("missing value for {key}"))?;
-                values.entry(key.clone()).or_default().push(val.clone());
-                i += 2;
-            }
+        let words = asset_identity::option_words(args)
+            .map_err(|index| format!("missing value for {}", args[index]))?;
+        for word in words {
+            let value = word
+                .value
+                .map(|index| args[index].clone())
+                .unwrap_or_else(|| "true".into());
+            values
+                .entry(args[word.key].clone())
+                .or_default()
+                .push(value);
         }
         use asset_identity::ProductCommand;
         let command = asset_identity::product_command(command)

@@ -3,7 +3,7 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
 #[path = "main.rs"]
@@ -147,6 +147,107 @@ pub fn promotion<'a>(from: Option<&'a String>, to: Option<&'a String>)
     match (from,to) {
         (None,None) => Ok(None), (Some(a),Some(b)) => Ok(Some((a,b))), _ => Err(()),
     }
+}
+
+pub struct OptionWord {
+    pub key: usize,
+    pub value: Option<usize>,
+}
+
+pub open spec fn follows(words: Seq<String>, parsed: Seq<OptionWord>, stop: int) -> bool {
+    &&& 1 <= stop <= words.len()
+    &&& (parsed.len() == 0 ==> stop == 1)
+    &&& forall|i: int| 0 <= i < parsed.len() ==> {
+        let entry = #[trigger] parsed[i];
+        let next = if i + 1 < parsed.len() { parsed[i+1].key as int } else { stop };
+        &&& 1 <= entry.key < stop
+        &&& i == 0 ==> entry.key == 1
+        &&& if words[entry.key as int]@ == "--replace"@ {
+            entry.value.is_none() && next == entry.key + 1
+        } else {
+            entry.value.is_some() && entry.value.unwrap() == entry.key + 1 && next == entry.key + 2
+        }
+    }
+}
+
+/// Preserve command spelling until all option values have been consumed.
+/// Returning indices keeps the native map's original keys and values.
+pub fn option_words(words: &[String]) -> (result: Result<Vec<OptionWord>, usize>)
+    requires words.len() > 0,
+    ensures match result {
+        Ok(entries) => follows(words@, entries@, words.len() as int),
+        Err(index) => index + 1 == words.len() && words[index as int]@ != "--replace"@
+            && exists|prefix: Seq<OptionWord>| follows(words@, prefix, index as int),
+    },
+{
+    let mut entries: Vec<OptionWord> = Vec::new();
+    let mut at = 1usize;
+    while at < words.len()
+        invariant 1 <= at <= words.len(), follows(words@, entries@, at as int),
+        decreases words.len() - at,
+    {
+        let key = at;
+        let flag = same_text(words[key].as_str(), "--replace");
+        at += 1;
+        let value = if flag { None } else {
+            if at == words.len() {
+                assert(exists|prefix: Seq<OptionWord>| follows(words@, prefix, key as int)) by {
+                    assert(follows(words@, entries@, key as int));
+                }
+                return Err(key);
+            }
+            let value = at;
+            at += 1;
+            Some(value)
+        };
+        let ghost before = entries@;
+        entries.push(OptionWord { key, value });
+        assert forall|i: int| 0 <= i < before.len() implies
+            #[trigger] entries@[i].key == before[i].key by {
+            assert(entries@[i] == before[i]);
+        }
+        assert(follows(words@, entries@, at as int)) by {
+            assert forall|i: int| 0 <= i < entries.len() implies {
+                let entry = #[trigger] entries@[i];
+                let next = if i + 1 < entries.len() { entries@[i+1].key as int } else { at as int };
+                &&& 1 <= entry.key < at
+                &&& i == 0 ==> entry.key == 1
+                &&& if words[entry.key as int]@ == "--replace"@ {
+                    entry.value.is_none() && next == entry.key + 1
+                } else {
+                    entry.value.is_some() && entry.value.unwrap() == entry.key + 1 && next == entry.key + 2
+                }
+            } by {
+                if i < before.len() {
+                    assert(entries@[i] == before[i]);
+                    if i+1 < before.len() { assert(entries@[i+1] == before[i+1]); }
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+pub enum Destination { Accepted, Prefix, Name, Duplicate }
+
+/// Observe both the entire raw destination and the actual membership insertion.
+pub fn destination(raw: &[u8], first: bool) -> (result: Destination)
+    ensures ({
+        let prefix = ".chrono-harness/bin/".spec_bytes();
+        let prefixed = raw.len() >= prefix.len() && raw@.take(prefix.len() as int) == prefix;
+        let named = release_name(raw@.skip(prefix.len() as int));
+        &&& (result is Prefix) == !prefixed
+        &&& (result is Name) == (prefixed && !named)
+        &&& (result is Duplicate) == (prefixed && named && !first)
+        &&& (result is Accepted) == (prefixed && named && first)
+    }),
+{
+    let prefix = ".chrono-harness/bin/".as_bytes();
+    if raw.len() < prefix.len() { return Destination::Prefix; }
+    let (head,leaf) = raw.split_at(prefix.len());
+    if !same_adoption_contents(head,prefix) { return Destination::Prefix; }
+    if !valid_name(leaf) { return Destination::Name; }
+    if !first { Destination::Duplicate } else { Destination::Accepted }
 }
 
 pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain }
