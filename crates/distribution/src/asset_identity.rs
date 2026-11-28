@@ -160,7 +160,7 @@ pub trait Transaction<S: Copy, E> {
 
 pub open spec fn accepted_prefix<S,E>(steps: Seq<S>, trace: Seq<(S, Result<bool,E>)>, start: int, n: int) -> bool {
     &&& start >= 0 && 0 <= n <= steps.len() && start + n <= trace.len()
-    &&& forall|i: int| 0 <= i < n ==> #[trigger] trace[start+i] == (steps[i], Ok(true))
+    &&& forall|i: int| 0 <= i < n ==> #[trigger] trace[start+i] == (steps[i], Ok::<bool,E>(true))
 }
 
 pub fn run_transaction<S: Copy,E,T: Transaction<S,E>>(steps: &[S], transaction: &mut T) -> (out: Result<bool,E>)
@@ -169,7 +169,7 @@ pub fn run_transaction<S: Copy,E,T: Transaction<S,E>>(steps: &[S], transaction: 
         let trace = transaction.observations();
         let count = trace.len() - start;
         &&& trace.take(start) == old(transaction).observations()
-        &&& if out == Ok(true) {
+        &&& if out == Ok::<bool,E>(true) {
             count == steps.len() && accepted_prefix(steps@,trace,start,count)
         } else {
             0 < count <= steps.len() && accepted_prefix(steps@,trace,start,count-1)
