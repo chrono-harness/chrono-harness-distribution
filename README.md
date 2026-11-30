@@ -4,8 +4,6 @@
 
 使用 `cargo build --locked --manifest-path crates/distribution/Cargo.toml` 构建。运行 `mise trust` 后，`./check.sh` 按 Git 变更执行登记的检查。发行资产或启动器变更会选中资产身份、独立预期及启动器模型的 Verus 证明，以及依赖来源检查、原生构建和安装用例。
 
-源码来自 [固定版本的原实现](https://github.com/ChronoAIProject/chrono-harness/tree/5f6892dfa2f73675a84e4ebdc3b06eb83b824d6e/crates/distribution)。
-
 使用仓库的独立发行安装 `chrono-distribution`。下载对应平台的二进制和 `SHA256SUMS`，核对摘要后安装在工作树外。命令的 JSON 成果写入标准输出，诊断写入标准错误。
 
 安装成功时，`install` 在 stdout 返回 `chrono-install-result/v1`，包含发行身份、平台和各工具的路径、长度、SHA-256。需要留存结果的调用方可将此次输出写入自己的持久存储。
@@ -22,4 +20,4 @@
 
 原生 adopt/install 共用宿主安装锁。安装中断后可用同一版本重试。准备中的下载位于 `.chrono-harness/distribution-work/` 的专用目录，宿主的维护执行者可调用 `chrono-distribution maintain --host-root . --keep-seconds 86400`，单位为秒。需要保留的原件应在窗口内转存，读取期间可对专用目录持共享锁。命令在 stdout 返回本轮清理的目录数。发布中断或替换失败时应先检查原有目的地和恢复目录中的备份。旧版本留下的锁与未登记的目录需要按其原操作核实归属。
 
-新功能或公开行为变化在实现 PR 中同步更新对应条款及验收依据。可按稳定 ID 查阅依赖及已登记的版本记录。[本产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
+在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list distribution` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)

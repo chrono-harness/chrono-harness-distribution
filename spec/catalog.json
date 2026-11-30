@@ -1,20 +1,17 @@
 {
-  "schema": 1,
+  "schema": 2,
   "repository": "chrono-harness/chrono-harness-distribution",
   "requirements": [
     {
-      "id": "distribution/section-12-1",
-      "title": "12.1 中央测试版分发",
-      "requires": [],
-      "text": "### 12.1 中央测试版分发\n\n产品发布统一维护在 chrono-harness Releases，宿主不跟踪产品源码包或二进制。独立 distribution/专属测试对负责显式发布清单、平台成员、版本与 SHA-256/长度锁定、采用及安装；宿主保留 `.chrono-harness/distribution.json` 与生成的 `install.sh`。本地/CI 都运行该入口，再调用同一 check。平台选择只使用登记的 OS/架构，不读取宿主语言、项目目录或依赖清单。\n\n组合发布包同时生成固定版本的 `install.sh`，支持通过 `curl … | sh -s -- --host-root H` 首次采用，默认选择该清单的全部工具，也可用重复的 `--tool NAME` 显式收窄。Shell 只使用系统工具识别平台、取得并校验安装器及清单，再委托 Rust 的 adopt/install；宿主生成入口固定安装声明的原字节身份。安装不要求 Python、Rust 编译器、sudo 或全局配置修改；可选 CI 与宿主业务工具依赖另行登记。\n\n原生打包固定干净源提交/树，发布组合拒绝不同源、不同成员或重复平台。每份下载先验身份；全部所选成员验证后才替换，普通替换失败尝试回滚并报告恢复位置。显式更新可由 AI 自主执行；摘要不证明来源、完整工具链输入完整性或跨平台同判。完整格式、实现范围和故障边界见 docs/distribution.md。\n\n",
-      "origin": [
-        1091,
-        1098
+      "id": "distribution/verified-tool-install",
+      "title": "从固定发布清单安装工具",
+      "behavior": "分发工具按明确的版本、OS、架构和成员清单选择并校验资产。宿主保存 .chrono-harness/distribution.json 与生成的 install.sh。本地和 CI 经该入口安装后运行同一登记检查。",
+      "acceptance": [
+        "首次使用固定版本的 install.sh --host-root H 可安装清单中的工具，重复 --tool NAME 可收窄选择。安装只用系统工具获取并校验安装器和清单，再调用 Rust adopt/install，无需 sudo、编译器或 Python。",
+        "打包核固定干净源提交和树，组合时拒绝不同源码、成员或重复平台。安装校验每份下载的 SHA-256 与长度，全部选中项通过后才替换。",
+        "替换中途失败时尝试回滚并显示原失败及恢复位置。宿主后续安装校验其已登记声明的原字节身份。"
       ],
-      "scope": "各工具独立发布和选装。绿色建仓模板由 template 负责，已有项目渲染由 Copier 负责。",
-      "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
-      ]
+      "requires": []
     }
   ],
   "deliveries": []
