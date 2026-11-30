@@ -327,6 +327,107 @@ mod native {
         }
         Ok(())
     }
+    fn download(
+        curl: &str,
+        url: &str,
+        destination: &Path,
+        stage: Option<&staging::Stage>,
+    ) -> Result<()> {
+        let mut selected = url.to_owned();
+        for attempt in 1..=3u8 {
+            let mut command = Command::new(curl);
+            if let Some(stage) = stage {
+                stage.borrow(&mut command).map_err(|e| e.to_string())?;
+            }
+            command
+                .args([
+                    "--disable",
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--connect-timeout",
+                    "30",
+                    "--max-time",
+                    "300",
+                    "--output",
+                ])
+                .arg(destination);
+            if attempt > 1 {
+                command.args(["--header", "Cache-Control: no-cache"]);
+            }
+            let result = command
+                .args(["--write-out", "%{response_code}", "--url", &selected])
+                .output()
+                .map_err(|e| format!("download: {e}"))?;
+            if result.status.success() {
+                return Ok(());
+            }
+            let code = String::from_utf8_lossy(&result.stdout);
+            if !asset_identity::retry_expired_redirect(
+                result.status.code().unwrap_or(-1),
+                code.trim(),
+                attempt,
+            ) {
+                return Err(format!("download failed: HTTP {code} ({})", result.status));
+            }
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            let separator = if url.contains('?') { '&' } else { '?' };
+            selected = format!(
+                "{url}{separator}chrono_refresh={nonce}-{}-{attempt}",
+                std::process::id()
+            );
+        }
+        Err("release download attempts exhausted".into())
+    }
+    fn fetch_release(
+        repository: &str,
+        tag: &str,
+        filename: &str,
+        dest: &Path,
+        curl: &str,
+        sha256: Option<&str>,
+        expected_json: Option<&str>,
+    ) -> Result<Value> {
+        let (owner, project) = repository
+            .split_once('/')
+            .ok_or("expected owner/repository")?;
+        for part in [owner, project, tag, filename] {
+            name(part)?;
+        }
+        let expected = match (sha256, expected_json) {
+            (Some(hash), None) if asset_identity::valid_hex(hash.as_bytes(), 64) => None,
+            (None, Some(path)) => Some(read::<Value>(Path::new(path))?),
+            _ => return Err("supply exactly one expected SHA-256 or JSON document".into()),
+        };
+        let parent = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let stage = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let url = format!("https://github.com/{repository}/releases/download/{tag}/{filename}");
+        download(curl, &url, stage.path(), None)?;
+        let (observed, size) = file_identity(stage.path())?;
+        if let Some(hash) = sha256 {
+            if !asset_identity::same_text(&observed, hash) {
+                return Err(format!("SHA-256 mismatch for {filename}"));
+            }
+        }
+        if let Some(document) = expected {
+            if read::<Value>(stage.path())? != document {
+                return Err(format!("JSON identity mismatch for {filename}"));
+            }
+        }
+        stage.persist(dest).map_err(|e| e.to_string())?;
+        Ok(value!({"asset":filename,"size":size,"sha256":observed}))
+    }
     fn fetch(s: &Source, a: &Asset, to: &Path, stage: &staging::Stage) -> Result<()> {
         asset(a)?;
         source(s)?;
@@ -336,33 +437,8 @@ mod native {
                 fs::copy(from, to).map_err(|e| e.to_string())?;
             }
             Source::Https { base_url, curl } => {
-                let mut command = Command::new(curl);
-                stage.borrow(&mut command).map_err(|e| e.to_string())?;
-                let status = command
-                    .args([
-                        "--disable",
-                        "--fail",
-                        "--location",
-                        "--silent",
-                        "--show-error",
-                        "--proto",
-                        "=https",
-                        "--proto-redir",
-                        "=https",
-                        "--connect-timeout",
-                        "30",
-                        "--max-time",
-                        "300",
-                        "--output",
-                    ])
-                    .arg(to)
-                    .arg("--url")
-                    .arg(format!("{}/{}", base_url.trim_end_matches('/'), a.file))
-                    .status()
-                    .map_err(|e| format!("download: {e}"))?;
-                if !status.success() {
-                    return Err(format!("download failed: {} ({status})", a.file));
-                }
+                let url = format!("{}/{}", base_url.trim_end_matches('/'), a.file);
+                download(curl, &url, to, Some(stage))?;
             }
         }
         verify(to, a)
@@ -1270,6 +1346,15 @@ mod native {
                 get("--repository")?,
                 get("--program")?,
                 Path::new(get("--reserved")?),
+            ),
+            ProductCommand::FetchRelease => fetch_release(
+                get("--repository")?,
+                get("--tag")?,
+                get("--asset")?,
+                Path::new(get("--output")?),
+                values.get("--curl").map_or("curl", |v| v[0].as_str()),
+                values.get("--sha256").map(|v| v[0].as_str()),
+                values.get("--expected-json").map(|v| v[0].as_str()),
             ),
             ProductCommand::Maintain => {
                 let seconds = get("--keep-seconds")?

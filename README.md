@@ -23,3 +23,5 @@
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list distribution` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 独立 GitHub Release 使用 mise HTTP pin 时，运行 `chrono-distribution install-http --host-root . --pin PATH --repository OWNER/REPO --program NAME --reserved DIR`。平台的可执行文件名采用 `NAME-linux-x86_64`、`NAME-linux-aarch64`、`NAME-macos-x86_64` 或 `NAME-macos-aarch64`。命令从固定 TOML 校验平台 URL 与预期 SHA-256，再委托 mise 安装。每次复用都从文件重新计算 SHA-256，并校验版本目录和实际文件的归属。宿主其他安装器的目录由 `--reserved` 提供。无此平台资产时返回 `installed: false`。
+
+从 GitHub Release 取单个资产时，运行 `chrono-distribution fetch-release --repository OWNER/REPO --tag TAG --asset NAME --output FILE --sha256 HEX`。比较发布的 JSON 与本地完整文档时，使用 `--expected-json EXPECTED.json`。通过校验后才替换输出。HTTP 618 时从原发布入口重新取址，最多三次。

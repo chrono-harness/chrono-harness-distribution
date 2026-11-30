@@ -323,7 +323,7 @@ pub fn destination(raw: &[u8], first: bool) -> (result: Destination)
     if !first { Destination::Duplicate } else { Destination::Accepted }
 }
 
-pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain, InstallHttp }
+pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain, InstallHttp, FetchRelease }
 pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     ensures match cmd {
         Some(ProductCommand::Pack) => name@ == "pack"@,
@@ -332,8 +332,9 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
         Some(ProductCommand::Install) => name@ == "install"@,
         Some(ProductCommand::Maintain) => name@ == "maintain"@,
         Some(ProductCommand::InstallHttp) => name@ == "install-http"@,
+        Some(ProductCommand::FetchRelease) => name@ == "fetch-release"@,
         None => name@ != "pack"@ && name@ != "assemble"@ && name@ != "adopt"@
-            && name@ != "install"@ && name@ != "maintain"@ && name@ != "install-http"@,
+            && name@ != "install"@ && name@ != "maintain"@ && name@ != "install-http"@ && name@ != "fetch-release"@,
     },
 {
     if same_text(name, "pack") { Some(ProductCommand::Pack) }
@@ -341,8 +342,16 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     else if same_text(name, "adopt") { Some(ProductCommand::Adopt) }
     else if same_text(name, "install") { Some(ProductCommand::Install) }
     else if same_text(name, "maintain") { Some(ProductCommand::Maintain) }
+    else if same_text(name, "fetch-release") { Some(ProductCommand::FetchRelease) }
     else if same_text(name, "install-http") { Some(ProductCommand::InstallHttp) }
     else { None }
+}
+
+/// Only an expired redirect before the third attempt requests a fresh canonical URL.
+pub fn retry_expired_redirect(exit: i32, http: &str, attempt: u8) -> (retry: bool)
+    ensures retry == (exit == 22 && http@ == "618"@ && 1 <= attempt && attempt < 3),
+{
+    exit == 22 && same_text(http, "618") && 1 <= attempt && attempt < 3
 }
 
 /// Only the pinned platform URL and a destination owned exclusively by the component are eligible.
@@ -395,6 +404,8 @@ pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: boo
         ProductCommand::Install => key@ == "--host-root"@,
         ProductCommand::InstallHttp => key@ == "--host-root"@ || key@ == "--pin"@
             || key@ == "--repository"@ || key@ == "--program"@ || key@ == "--reserved"@,
+        ProductCommand::FetchRelease => key@ == "--repository"@ || key@ == "--tag"@ || key@ == "--asset"@
+            || key@ == "--output"@ || key@ == "--curl"@ || key@ == "--sha256"@ || key@ == "--expected-json"@,
         ProductCommand::Maintain => key@ == "--host-root"@ || key@ == "--keep-seconds"@,
     }),
 {
@@ -420,6 +431,8 @@ pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: boo
         ProductCommand::Install => same_text(key, "--host-root"),
         ProductCommand::InstallHttp => same_text(key, "--host-root") || same_text(key, "--pin")
             || same_text(key, "--repository") || same_text(key, "--program") || same_text(key, "--reserved"),
+        ProductCommand::FetchRelease => same_text(key, "--repository") || same_text(key, "--tag") || same_text(key, "--asset")
+            || same_text(key, "--output") || same_text(key, "--curl") || same_text(key, "--sha256") || same_text(key, "--expected-json"),
         ProductCommand::Maintain => same_text(key, "--host-root")
             || same_text(key, "--keep-seconds"),
     }
