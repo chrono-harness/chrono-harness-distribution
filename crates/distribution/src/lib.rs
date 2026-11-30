@@ -997,6 +997,186 @@ mod native {
         Ok(report)
     }
 
+    /// mise owns downloading, locking and placement. Its selected source and the bytes present
+    /// after installation are independently checked on every call, including warm reuse.
+    fn install_http(
+        host: &Path,
+        pin: &Path,
+        repository: &str,
+        program: &str,
+        reserved: &Path,
+    ) -> Result<Value> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let host = fs::canonicalize(host).map_err(|e| e.to_string())?;
+        let pin = fs::canonicalize(host.join(pin)).map_err(|e| e.to_string())?;
+        if !pin.starts_with(&host) {
+            return Err("pin must be inside the host".into());
+        }
+        name(program)?;
+        let (owner, repo) = repository
+            .split_once('/')
+            .ok_or("expected owner/repository")?;
+        name(owner)?;
+        name(repo)?;
+        let reserved = host.join(reserved);
+        let reserved = resolved_path(&reserved)?;
+        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => ("linux-x64", "linux-x86_64"),
+            ("linux", "aarch64") => ("linux-arm64", "linux-aarch64"),
+            ("macos", "aarch64") => ("macos-arm64", "macos-aarch64"),
+            ("macos", "x86_64") => ("macos-x64", "macos-x86_64"),
+            _ => return Ok(value!({"installed":false,"reason":"unsupported platform"})),
+        };
+        let data: toml::Value =
+            toml::from_str(&fs::read_to_string(&pin).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let tool = format!("http:{program}");
+        let config = data
+            .get("tools")
+            .and_then(|x| x.get(&tool))
+            .ok_or("missing http tool")?;
+        let version = config
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .ok_or("missing tool version")?;
+        name(version)?;
+        let platforms = config
+            .get("platforms")
+            .and_then(toml::Value::as_table)
+            .ok_or("missing platforms")?;
+        let Some(asset) = platforms.get(platform.0) else {
+            return Ok(value!({"installed":false,"reason":"unsupported platform"}));
+        };
+        let url = asset
+            .get("url")
+            .and_then(toml::Value::as_str)
+            .ok_or("missing URL")?;
+        let digest = asset
+            .get("checksum")
+            .and_then(toml::Value::as_str)
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .ok_or("missing SHA-256")?;
+        if !asset_identity::valid_hex(digest.as_bytes(), 64) {
+            return Err("invalid SHA-256".into());
+        }
+        let expected_url = format!(
+            "https://github.com/{repository}/releases/download/v{version}/{program}-{}",
+            platform.1
+        );
+        let mise = |args: &[&str]| -> Result<String> {
+            let out = Command::new("mise")
+                .current_dir(&host)
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(format!(
+                    "mise {}: {}",
+                    args[0],
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            String::from_utf8(out.stdout)
+                .map(|v| v.trim_end().to_owned())
+                .map_err(|e| e.to_string())
+        };
+        for key in ["MISE_DATA_DIR", "MISE_INSTALLS_DIR"] {
+            if let Some(path) = std::env::var_os(key) {
+                if resolved_path(&host.join(path))?.starts_with(&reserved) {
+                    return Err("mise root is reserved".into());
+                }
+            }
+        }
+        let records: Vec<Value> =
+            serde_json::from_str(&mise(&["ls", "--current", "--json", &tool])?)
+                .map_err(|e| e.to_string())?;
+        let [record] = records.as_slice() else {
+            return Err("expected one selected mise version".into());
+        };
+        let source = record["source"]["path"]
+            .as_str()
+            .ok_or("missing mise configuration path")?;
+        if record["version"].as_str() != Some(version)
+            || fs::canonicalize(source).map_err(|e| e.to_string())? != pin
+        {
+            return Err("mise selected another pin".into());
+        }
+        let destination = Path::new(
+            record["install_path"]
+                .as_str()
+                .ok_or("missing mise install path")?,
+        );
+        if !destination.is_absolute() {
+            return Err("expected absolute mise install path".into());
+        }
+        let prefix = destination
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("invalid install path")?;
+        let expected = resolved_path(prefix)?
+            .join(format!("http-{program}"))
+            .join(version);
+        let directory = resolved_path(destination)?;
+        let collision = directory.starts_with(&reserved) || reserved.starts_with(&directory);
+        if !asset_identity::managed_member(expected == directory, collision, url, &expected_url) {
+            return Err("unexpected asset source or installation directory".into());
+        }
+        mise(&["install", &tool])?;
+        let selected = PathBuf::from(mise(&["which", program])?);
+        let real = fs::canonicalize(&selected).map_err(|e| e.to_string())?;
+        if !asset_identity::managed_member(
+            real == directory.join(program)
+                && fs::canonicalize(destination).map_err(|e| e.to_string())? == directory,
+            collision,
+            url,
+            &expected_url,
+        ) {
+            return Err("selected executable escaped its component directory".into());
+        }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                rustix::fs::OFlags::NOFOLLOW.bits() as i32
+                    | rustix::fs::OFlags::NONBLOCK.bits() as i32,
+            )
+            .open(&selected)
+            .map_err(|e| e.to_string())?;
+        let info = file.metadata().map_err(|e| e.to_string())?;
+        if !info.is_file() || info.mode() & 0o111 == 0 {
+            return Err("expected a regular executable".into());
+        }
+        let mut hasher = digest_io::IoWrapper(Sha256::new());
+        let size = io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
+        let observed = hex::encode(hasher.0.finalize());
+        let final_info = fs::symlink_metadata(&selected).map_err(|e| e.to_string())?;
+        if info.dev() != final_info.dev()
+            || info.ino() != final_info.ino()
+            || !asset_identity::same_text(digest, &observed)
+        {
+            return Err(
+                "installed asset changed or its digest differs from the release pin".into(),
+            );
+        }
+        Ok(
+            value!({"installed":true,"program":program,"version":version,"path":real,"size":size,"sha256":observed}),
+        )
+    }
+
+    fn resolved_path(path: &Path) -> Result<PathBuf> {
+        match path.canonicalize() {
+            Ok(value) => Ok(value),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(path).is_ok() {
+                    return Err("unresolvable symbolic link".into());
+                }
+                let parent = path.parent().ok_or("invalid installation root")?;
+                let name = path.file_name().ok_or("invalid installation component")?;
+                Ok(resolved_path(parent)?.join(name))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     pub fn run(args: &[String]) -> Result<Value> {
         if args == ["--version"] {
             return Ok(value!(concat!(
@@ -1084,6 +1264,13 @@ mod native {
                 )
             }
             ProductCommand::Install => install(Path::new(get("--host-root")?)),
+            ProductCommand::InstallHttp => install_http(
+                Path::new(get("--host-root")?),
+                Path::new(get("--pin")?),
+                get("--repository")?,
+                get("--program")?,
+                Path::new(get("--reserved")?),
+            ),
             ProductCommand::Maintain => {
                 let seconds = get("--keep-seconds")?
                     .parse::<u64>()

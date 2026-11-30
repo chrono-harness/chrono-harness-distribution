@@ -323,7 +323,7 @@ pub fn destination(raw: &[u8], first: bool) -> (result: Destination)
     if !first { Destination::Duplicate } else { Destination::Accepted }
 }
 
-pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain }
+pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain, InstallHttp }
 pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     ensures match cmd {
         Some(ProductCommand::Pack) => name@ == "pack"@,
@@ -331,8 +331,9 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
         Some(ProductCommand::Adopt) => name@ == "adopt"@,
         Some(ProductCommand::Install) => name@ == "install"@,
         Some(ProductCommand::Maintain) => name@ == "maintain"@,
+        Some(ProductCommand::InstallHttp) => name@ == "install-http"@,
         None => name@ != "pack"@ && name@ != "assemble"@ && name@ != "adopt"@
-            && name@ != "install"@ && name@ != "maintain"@,
+            && name@ != "install"@ && name@ != "maintain"@ && name@ != "install-http"@,
     },
 {
     if same_text(name, "pack") { Some(ProductCommand::Pack) }
@@ -340,7 +341,15 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     else if same_text(name, "adopt") { Some(ProductCommand::Adopt) }
     else if same_text(name, "install") { Some(ProductCommand::Install) }
     else if same_text(name, "maintain") { Some(ProductCommand::Maintain) }
+    else if same_text(name, "install-http") { Some(ProductCommand::InstallHttp) }
     else { None }
+}
+
+/// Only the pinned platform URL and a destination owned exclusively by the component are eligible.
+pub fn managed_member(member: bool, reserved: bool, pinned: &str, expected: &str) -> (accept: bool)
+    ensures accept == (member && !reserved && pinned@ == expected@),
+{
+    member && !reserved && same_text(pinned, expected)
 }
 
 /// Inspected in directory order; no deletion starts until every member was accepted.
@@ -384,6 +393,8 @@ pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: boo
             || key@ == "--tool"@
             || key@ == "--replace"@,
         ProductCommand::Install => key@ == "--host-root"@,
+        ProductCommand::InstallHttp => key@ == "--host-root"@ || key@ == "--pin"@
+            || key@ == "--repository"@ || key@ == "--program"@ || key@ == "--reserved"@,
         ProductCommand::Maintain => key@ == "--host-root"@ || key@ == "--keep-seconds"@,
     }),
 {
@@ -407,6 +418,8 @@ pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: boo
             || same_text(key, "--tool")
             || same_text(key, "--replace"),
         ProductCommand::Install => same_text(key, "--host-root"),
+        ProductCommand::InstallHttp => same_text(key, "--host-root") || same_text(key, "--pin")
+            || same_text(key, "--repository") || same_text(key, "--program") || same_text(key, "--reserved"),
         ProductCommand::Maintain => same_text(key, "--host-root")
             || same_text(key, "--keep-seconds"),
     }
