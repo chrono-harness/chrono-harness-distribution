@@ -879,3 +879,12 @@ fn native_check_passes_cargo_library_to_the_compiler_source_check() {
     let check_at = script.find(source_check).expect("registered source check");
     assert!(select_at < check_at);
 }
+
+#[cfg(test)]
+#[test]
+fn external_http_release_requires_ownership_and_the_platform_url() {
+    assert!(policy::managed_member(true, false, "same", "same"));
+    assert!(!policy::managed_member(false, false, "same", "same"));
+    assert!(!policy::managed_member(true, true, "same", "same"));
+    assert!(!policy::managed_member(true, false, "different", "same"));
+}
