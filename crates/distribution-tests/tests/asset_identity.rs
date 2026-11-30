@@ -15,6 +15,9 @@ use vstd::vpanic as panic;
 #[cfg(verus_keep_ghost)]
 #[path = "installation.rs"]
 mod installation;
+#[cfg(verus_keep_ghost)]
+#[path = "support/transport.rs"]
+mod transport;
 
 #[cfg(verus_keep_ghost)]
 use policy::cli;

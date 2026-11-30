@@ -1,5 +1,22 @@
 //! Rust command-boundary fixtures for the generated launcher, assets and HTTPS.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+/// Process status emitted by the byte-transfer fixture for each scripted reply.
+pub fn response_exit(success: bool, partial: bool) -> (exit: i32)
+    ensures exit == (if partial { 18i32 } else if success { 0i32 } else { 22i32 }),
+{
+    if partial { 18 } else if success { 0 } else { 22 }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 mod bootstrap;
+#[cfg(not(verus_keep_ghost))]
 use std::{
     env, fs,
     io::{self, Write},
@@ -7,6 +24,7 @@ use std::{
     process,
 };
 
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("bootstrap") {
@@ -55,6 +73,7 @@ fn main() {
     fs::copy(Path::new(&source).join(member), &args[14]).unwrap();
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn request_asset(args: &[String], directory: &Path) {
     let calls = directory.join("calls");
     let mut recorded = fs::read_to_string(&calls).unwrap_or_default();
@@ -79,16 +98,12 @@ fn request_asset(args: &[String], directory: &Path) {
     let status = responses.split_whitespace().nth(attempt).unwrap();
     let output = args.iter().position(|arg| arg == "--output").unwrap();
     fs::write(&args[output + 1], fs::read(directory.join("body")).unwrap()).unwrap();
-    if status == "partial" {
-        print!("200");
-        process::exit(18);
-    }
-    print!("{status}");
-    if status != "200" {
-        process::exit(22);
-    }
+    let partial = status == "partial";
+    print!("{}", if partial { "200" } else { status });
+    process::exit(response_exit(status == "200", partial));
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn asset(args: &[String]) {
     assert_eq!(
         args.len(),
