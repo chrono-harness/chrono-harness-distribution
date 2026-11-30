@@ -1197,3 +1197,82 @@ fn installer_maintains_only_its_expired_released_stages() {
     assert!(install(host).unwrap_err().contains("installation lock"));
     assert_eq!(maintain("1").unwrap()["removed"], 0);
 }
+
+#[test]
+fn download_refreshes_expired_redirects_and_keeps_verified_destinations() {
+    let data = br#"{"schema": "asset-v1"}"#;
+    let expected = hex::encode(Sha256::digest(data));
+    for (responses, mode, good_identity, accepted, attempts) in [
+        ("618 200", "--sha256", true, true, 2),
+        ("618 618 200", "--expected-json", true, true, 3),
+        ("618 618 618", "--sha256", true, false, 3),
+        ("404", "--sha256", true, false, 1),
+        ("618 partial", "--sha256", true, false, 2),
+        ("618 200", "--sha256", false, false, 2),
+        ("200", "--expected-json", false, false, 1),
+    ] {
+        let directory = tempdir().unwrap();
+        let dest = directory.path().join("verified");
+        let json = directory.path().join("expected.json");
+        fs::write(directory.path().join("body"), data).unwrap();
+        fs::write(directory.path().join("responses"), responses).unwrap();
+        fs::write(&dest, b"previous verified bytes").unwrap();
+        fs::write(
+            &json,
+            if good_identity {
+                r#"{"schema":"asset-v1"}"#
+            } else {
+                "{}"
+            },
+        )
+        .unwrap();
+        let wrong = "0".repeat(64);
+        let identity = if mode == "--expected-json" {
+            json.to_str().unwrap()
+        } else if good_identity {
+            &expected
+        } else {
+            &wrong
+        };
+        let result = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args([
+                "fetch-release",
+                "--repository",
+                "example/project",
+                "--tag",
+                "v1",
+                "--asset",
+                "input.json",
+                "--output",
+                dest.to_str().unwrap(),
+                mode,
+                identity,
+                "--curl",
+                env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+            ])
+            .env("CHRONO_FIXTURE_ASSET_REQUESTS", directory.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            accepted,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            attempts
+        );
+        assert_eq!(
+            fs::read(dest).unwrap(),
+            if accepted {
+                &data[..]
+            } else {
+                b"previous verified bytes"
+            }
+        );
+    }
+}
