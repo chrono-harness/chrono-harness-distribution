@@ -31,6 +31,10 @@ fn deployed_native_check() -> &'static str {
     include_str!("../../../check.sh")
 }
 
+fn deployed_ci_installer() -> &'static str {
+    include_str!("../../../.chrono-harness/ci/install.sh")
+}
+
 fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
     (include_str!("../../../.github/roadmap.cjs"),
      include_str!("../../../.github/workflows/issue-roadmap.yml"),
@@ -48,6 +52,20 @@ fn expect(ok: bool)
     requires ok,
 {
     if !ok { panic!(); }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn hosted_ci_consumes_action_outputs_and_keeps_pinned_mise_fallbacks() {
+    let source = deployed_ci_installer();
+    for expected in [
+        "CHRONO_CI_EXECUTABLE",
+        "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
+        "?request=$request",
+        r#""$manager" -C "$mise_dir" install "http:$tool""#,
+    ] {
+        assert!(source.contains(expected), "{expected}");
+    }
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

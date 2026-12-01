@@ -2,6 +2,12 @@ version: 2
 updates:
   - directory: /
     groups:
+      chrono-ci:
+        patterns:
+        - chrono-harness/chrono-harness-ci
+      chrono-host-bootstrap:
+        patterns:
+        - chrono-harness/chrono-harness-host-bootstrap
       github-actions:
         patterns:
         - '*'

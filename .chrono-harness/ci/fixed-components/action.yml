@@ -1,0 +1,16 @@
+name: Install fixed CI components
+description: Install the registered CI and host bootstrap binaries.
+runs:
+  using: composite
+  steps:
+    - id: ci
+      uses: chrono-harness/chrono-harness-ci@578cbc6de4e40a974c1685695cb974abfe2e550a
+    - id: host-bootstrap
+      uses: chrono-harness/chrono-harness-host-bootstrap@f636fead5772c7e6afc5e5a796a3bdcf58497020
+    - shell: bash
+      env:
+        CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
+        BOOTSTRAP_EXECUTABLE: ${{ steps.host-bootstrap.outputs.executable }}
+      run: |
+        printf 'CHRONO_CI_EXECUTABLE=%s\n' "$CI_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE=%s\n' "$BOOTSTRAP_EXECUTABLE" >> "$GITHUB_ENV"
