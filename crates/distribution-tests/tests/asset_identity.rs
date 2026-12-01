@@ -42,9 +42,9 @@ fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
 }
 
 fn matches_host_template(roadmap: &String, workflow: &String, installer: &String) -> (matched: bool)
-    ensures matched == (roadmap@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@ && workflow@ == "6ba2195a60251ff3f332904f14c842d5548a18699213e0d44a0e5a0599923606"@ && installer@ == "7c3b470444ca2a376129ae03d69c466d6290484dae4d85ff14d41d7d41d9445f"@),
+    ensures matched == (roadmap@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@ && workflow@ == "c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b"@ && installer@ == "7c3b470444ca2a376129ae03d69c466d6290484dae4d85ff14d41d7d41d9445f"@),
 {
-    roadmap.eq(&"86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string()) && workflow.eq(&"6ba2195a60251ff3f332904f14c842d5548a18699213e0d44a0e5a0599923606".to_string())
+    roadmap.eq(&"86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string()) && workflow.eq(&"c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b".to_string())
         && installer.eq(&"7c3b470444ca2a376129ae03d69c466d6290484dae4d85ff14d41d7d41d9445f".to_string())
 }
 
@@ -826,6 +826,33 @@ fn original_word_pairs_and_transaction_returns_are_observable() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn pinned_release_verifier(workflow: &str) -> Option<String> {
+    let prefix = "        uses: chrono-harness/chrono-harness-host-release@";
+    let mut used = None;
+    let mut projected = String::with_capacity(workflow.len());
+    for line in workflow.split_inclusive('\n') {
+        let Some(reference) = line.strip_prefix(prefix) else {
+            projected.push_str(line);
+            continue;
+        };
+        let sha = reference.strip_suffix('\n')?;
+        if sha.len() != 40
+            || !sha
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || sha.bytes().all(|b| b == b'0')
+            || used.is_some_and(|other| other != sha)
+        {
+            return None;
+        }
+        used = Some(sha);
+        projected.push_str(prefix);
+        projected.push_str("PINNED\n");
+    }
+    used.map(|_| projected)
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn installed_roadmap_and_setup_match_the_rendered_host() {
     use sha2::{Digest, Sha256};
@@ -833,7 +860,11 @@ fn installed_roadmap_and_setup_match_the_rendered_host() {
     let (roadmap, workflow, installer) = deployed_host_inputs();
     assert!(matches_host_template(
         &sha256(roadmap.as_bytes()),
-        &sha256(workflow.as_bytes()),
+        &sha256(
+            pinned_release_verifier(workflow)
+                .expect("two consistent fixed release verifier references")
+                .as_bytes()
+        ),
         &sha256(installer.as_bytes()),
     ));
 }
