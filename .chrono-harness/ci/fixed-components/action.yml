@@ -1,5 +1,5 @@
 name: Install fixed CI components
-description: Install the registered CI and host bootstrap binaries.
+description: Install the repository's registered Chrono CI components.
 runs:
   using: composite
   steps:
@@ -7,10 +7,42 @@ runs:
       uses: chrono-harness/chrono-harness-ci@b206c786bf0f3885e686ce4fb948dfe87c6d1c5f
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@f636fead5772c7e6afc5e5a796a3bdcf58497020
+    - id: runner
+      uses: chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247
+    - id: worktree
+      uses: chrono-harness/chrono-harness-worktree@e4bcc263331d3c0b5e9573093ae8b836f24dacc9
+    - id: diagnostics
+      uses: chrono-harness/chrono-harness-diagnostics@69420be70dce719a06691651bb0e136e5dc931c6
+    - id: judge-ci
+      uses: chrono-harness/chrono-harness-judge-ci@5bfbc9ce10dee7c048ee942df477f71da4877d80
+    - id: judge-routes
+      uses: chrono-harness/chrono-harness-judge-routes@27876a5fabef78037bc07ae7c6dd72d23b2cc76e
+    - id: judge-registration
+      uses: chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363
+    - id: judge-projects
+      uses: chrono-harness/chrono-harness-judge-projects@67e5a4dcdcc0ee7b4183e80a10c90d4b7f38359d
+    - id: judge-filemap
+      uses: chrono-harness/chrono-harness-judge-filemap@5539dbb47a5bb9a4062e2950ca456cac87947987
     - shell: bash
       env:
         CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
         BOOTSTRAP_EXECUTABLE: ${{ steps.host-bootstrap.outputs.executable }}
+        CHRONO_CI_HARNESS_EXECUTABLE: ${{ steps.runner.outputs.executable }}
+        CHRONO_CI_WORKTREE_EXECUTABLE: ${{ steps.worktree.outputs.executable }}
+        CHRONO_CI_DIAGNOSTICS_EXECUTABLE: ${{ steps.diagnostics.outputs.executable }}
+        CHRONO_CI_JUDGE_CI_EXECUTABLE: ${{ steps.judge-ci.outputs.executable }}
+        CHRONO_CI_JUDGE_ROUTES_EXECUTABLE: ${{ steps.judge-routes.outputs.executable }}
+        CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE: ${{ steps.judge-registration.outputs.executable }}
+        CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE: ${{ steps.judge-projects.outputs.executable }}
+        CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE: ${{ steps.judge-filemap.outputs.executable }}
       run: |
         printf 'CHRONO_CI_EXECUTABLE=%s\n' "$CI_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE=%s\n' "$BOOTSTRAP_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_HARNESS_EXECUTABLE=%s\n' "$CHRONO_CI_HARNESS_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_WORKTREE_EXECUTABLE=%s\n' "$CHRONO_CI_WORKTREE_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_DIAGNOSTICS_EXECUTABLE=%s\n' "$CHRONO_CI_DIAGNOSTICS_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_CI_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_CI_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_ROUTES_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_ROUTES_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE=%s\n' "$CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE" >> "$GITHUB_ENV"
