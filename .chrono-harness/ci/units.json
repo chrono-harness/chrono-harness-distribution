@@ -14,8 +14,6 @@
       "main"
     ],
     "branch_creation_base_ref": "refs/heads/dev",
-    "checkout_action": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-    "upload_artifact_action": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
     "timeout_minutes": 45,
     "bootstrap": [
       "/bin/sh",
@@ -79,5 +77,6 @@
       "unit_assets": "$/.chrono-harness/ci/fixed-components",
       "aggregate": "$/.chrono-harness/ci/fixed-components"
     }
-  }
+  },
+  "actions_lock": ".github/workflows/actions.lock"
 }
