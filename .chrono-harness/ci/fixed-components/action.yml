@@ -8,11 +8,11 @@ runs:
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@e9b3c998553a2095503a1a9d560fc40eeba578f2
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@d1909ebe0b06154b874f38e6f8813dd0f3ea2247
+      uses: chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c
     - id: worktree
       uses: chrono-harness/chrono-harness-worktree@e4bcc263331d3c0b5e9573093ae8b836f24dacc9
     - id: diagnostics
-      uses: chrono-harness/chrono-harness-diagnostics@69420be70dce719a06691651bb0e136e5dc931c6
+      uses: chrono-harness/chrono-harness-diagnostics@d4e99ea00dc68209104bf9bebbcd4d59a396554a
     - id: judge-ci
       uses: chrono-harness/chrono-harness-judge-ci@5bfbc9ce10dee7c048ee942df477f71da4877d80
     - id: judge-routes
@@ -22,7 +22,7 @@ runs:
     - id: judge-projects
       uses: chrono-harness/chrono-harness-judge-projects@67e5a4dcdcc0ee7b4183e80a10c90d4b7f38359d
     - id: judge-filemap
-      uses: chrono-harness/chrono-harness-judge-filemap@5539dbb47a5bb9a4062e2950ca456cac87947987
+      uses: chrono-harness/chrono-harness-judge-filemap@4642a355babeb084c21463af12242abc04b9c017
     - shell: bash
       env:
         CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}

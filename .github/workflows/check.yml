@@ -33,7 +33,7 @@ jobs:
             .config/mise/conf.d/
           persist-credentials: true
       - name: Install registered Chrono components
-        uses: ./.chrono-harness/ci/fixed-components
+        uses: $/.chrono-harness/ci/fixed-components
       - name: Bootstrap registered detector tools
         shell: bash
         run: |
@@ -62,7 +62,7 @@ jobs:
           filter: blob:none
           persist-credentials: true
       - name: Install registered Chrono components
-        uses: ./.chrono-harness/ci/fixed-components
+        uses: $/.chrono-harness/ci/fixed-components
       - name: Bootstrap registered tools
         shell: bash
         run: |
@@ -103,7 +103,7 @@ jobs:
           filter: blob:none
           persist-credentials: true
       - name: Install registered Chrono components
-        uses: ./.chrono-harness/ci/fixed-components
+        uses: $/.chrono-harness/ci/fixed-components
       - name: Bootstrap registered tools
         shell: bash
         run: |

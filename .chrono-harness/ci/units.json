@@ -75,9 +75,9 @@
     },
     "evidence_retention_days": 1,
     "component_actions": {
-      "detect": ".chrono-harness/ci/fixed-components",
-      "unit_assets": ".chrono-harness/ci/fixed-components",
-      "aggregate": ".chrono-harness/ci/fixed-components"
+      "detect": "$/.chrono-harness/ci/fixed-components",
+      "unit_assets": "$/.chrono-harness/ci/fixed-components",
+      "aggregate": "$/.chrono-harness/ci/fixed-components"
     }
   }
 }
