@@ -34,6 +34,9 @@ updates:
       chrono-worktree:
         patterns:
         - chrono-harness/chrono-harness-worktree
+      chrono-host-release:
+        patterns:
+        - chrono-harness/chrono-harness-host-release
       github-actions:
         patterns:
         - '*'
