@@ -1276,3 +1276,94 @@ fn download_refreshes_expired_redirects_and_keeps_verified_destinations() {
         );
     }
 }
+
+#[test]
+fn published_fetch_verifies_the_selected_bytes_before_replacing_the_destination() {
+    let payload = b"archive\x1b[31m";
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(payload)));
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    for (case, expected_calls, accepted) in [
+        ("present", "metadata assets download verify", true),
+        ("legacy", "metadata assets download verify", true),
+        ("draft", "metadata", false),
+        ("other-tag", "metadata", false),
+        ("missing", "metadata assets", false),
+        ("ambiguous", "metadata assets", false),
+        ("incomplete", "metadata assets", false),
+        ("metadata", "metadata", false),
+        ("download", "metadata assets download", false),
+        ("size", "metadata assets download", false),
+        ("digest", "metadata assets download", false),
+        ("algorithm", "metadata assets download", false),
+        ("verify", "metadata assets download verify", false),
+    ] {
+        let temp = tempdir().unwrap();
+        let dir = temp.path();
+        symlink(fixture, dir.join("gh")).unwrap();
+        let metadata = json!({"id":123, "draft":case == "draft", "tag_name": if case == "other-tag" { "v2" } else { "v1" }});
+        let mut asset = json!({"id":456, "state":"uploaded", "name":"pack.zip", "digest":digest, "size":payload.len()});
+        match case {
+            "legacy" => {
+                asset.as_object_mut().unwrap().remove("digest");
+            }
+            "incomplete" => asset["state"] = json!("starter"),
+            "size" => asset["size"] = json!(payload.len() + 1),
+            "digest" => asset["digest"] = json!(format!("sha256:{}", "a".repeat(64))),
+            "algorithm" => asset["digest"] = json!("md5:abc"),
+            "missing" => asset["name"] = json!("other.zip"),
+            _ => (),
+        }
+        let first = if case == "ambiguous" {
+            json!([asset])
+        } else {
+            json!([])
+        };
+        fs::write(dir.join("metadata"), metadata.to_string()).unwrap();
+        fs::write(dir.join("assets"), json!([first, [asset]]).to_string()).unwrap();
+        fs::write(dir.join("payload"), payload).unwrap();
+        let dest = dir.join("destination");
+        fs::write(&dest, b"previous verified bytes").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args([
+                "fetch-published",
+                "--repository",
+                "example/project",
+                "--tag",
+                "v1",
+                "--asset",
+                "pack.zip",
+                "--output",
+            ])
+            .arg(&dest)
+            .args(["--", fixture, "verify-contents", "expected manifest"])
+            .env("PATH", dir)
+            .env("CHRONO_FIXTURE_PUBLISHED", dir)
+            .env("CHRONO_FIXTURE_FAIL", case)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            accepted,
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("calls"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>()
+                .join(" "),
+            expected_calls,
+            "{case}"
+        );
+        assert_eq!(
+            fs::read(dest).unwrap(),
+            if accepted {
+                payload.as_slice()
+            } else {
+                b"previous verified bytes"
+            },
+            "{case}"
+        );
+    }
+}
