@@ -15,7 +15,7 @@ workflows:
         - 'chrono-harness/chrono-harness-judge-registration@cba5a658e045a9fb7d78eb2462fdab43811b7363'
         - 'chrono-harness/chrono-harness-judge-routes@27876a5fabef78037bc07ae7c6dd72d23b2cc76e'
         - 'chrono-harness/chrono-harness-runner@ca94246e719366e904547b6938dbf4e7ba0c569c'
-        - 'chrono-harness/chrono-harness-worktree@e4bcc263331d3c0b5e9573093ae8b836f24dacc9'
+        - 'chrono-harness/chrono-harness-worktree@abaecbfa3323a4f92af5d23d2a21e53289c7ffe2'
 dependencies:
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1':
         ref: 'v7.0.1'
@@ -72,8 +72,8 @@ dependencies:
         commit: 'sha1-ca94246e719366e904547b6938dbf4e7ba0c569c'
         owner_id: 359866493
         repo_id: 1467619463
-    'chrono-harness/chrono-harness-worktree@e4bcc263331d3c0b5e9573093ae8b836f24dacc9':
+    'chrono-harness/chrono-harness-worktree@abaecbfa3323a4f92af5d23d2a21e53289c7ffe2':
         ref: 'component-actions/stable'
-        commit: 'sha1-e4bcc263331d3c0b5e9573093ae8b836f24dacc9'
+        commit: 'sha1-abaecbfa3323a4f92af5d23d2a21e53289c7ffe2'
         owner_id: 359866493
         repo_id: 1467653678
