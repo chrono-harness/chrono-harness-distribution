@@ -428,6 +428,167 @@ mod native {
         stage.persist(dest).map_err(|e| e.to_string())?;
         Ok(value!({"asset":filename,"size":size,"sha256":observed}))
     }
+    #[derive(Deserialize)]
+    struct PublishedRelease {
+        id: u64,
+        draft: bool,
+        tag_name: String,
+    }
+
+    #[derive(Deserialize)]
+    struct PublishedAsset {
+        id: u64,
+        name: String,
+        state: String,
+        size: u64,
+        digest: Option<String>,
+    }
+
+    fn github_json<T: DeserializeOwned>(args: &[&str]) -> Result<T> {
+        let output = Command::new("gh")
+            .args(["api", "--hostname", "github.com"])
+            .args(args)
+            .output()
+            .map_err(|e| format!("GitHub release metadata: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "GitHub release metadata: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
+    }
+
+    struct PublishedFetch<'a> {
+        endpoint: String,
+        stage: &'a tempfile::NamedTempFile,
+        asset: &'a PublishedAsset,
+        verifier: &'a [String],
+        identity: Option<(String, u64)>,
+    }
+
+    impl asset_identity::Transaction<asset_identity::FetchStep, String> for PublishedFetch<'_> {
+        fn apply(&mut self, step: asset_identity::FetchStep) -> Result<bool> {
+            use asset_identity::FetchStep;
+            match step {
+                FetchStep::Acquire => {
+                    let out = self.stage.reopen().map_err(|e| e.to_string())?;
+                    let status = Command::new("gh")
+                        .args([
+                            "api",
+                            "--hostname",
+                            "github.com",
+                            "-H",
+                            "Accept: application/octet-stream",
+                            "--allow-escape-sequences",
+                            &self.endpoint,
+                        ])
+                        .stdout(out)
+                        .status()
+                        .map_err(|e| format!("asset download: {e}"))?;
+                    if !status.success() {
+                        return Err(format!("asset download: {status}"));
+                    }
+                }
+                FetchStep::VerifyTransport => {
+                    let (hash, size) = file_identity(self.stage.path())?;
+                    let declared = self
+                        .asset
+                        .digest
+                        .as_deref()
+                        .map(|digest| {
+                            digest
+                                .strip_prefix("sha256:")
+                                .ok_or("unsupported asset digest")
+                        })
+                        .transpose()?;
+                    if !asset_identity::published_bytes(size, self.asset.size, declared, &hash) {
+                        return Err(format!(
+                            "release asset identity mismatch for {}",
+                            self.asset.name
+                        ));
+                    }
+                    self.identity = Some((hash, size));
+                }
+                FetchStep::VerifyContents => {
+                    let (program, args) = self
+                        .verifier
+                        .split_first()
+                        .ok_or("missing verifier command")?;
+                    let output = Command::new(program)
+                        .args(args)
+                        .arg(self.stage.path())
+                        .output()
+                        .map_err(|e| format!("asset verifier: {e}"))?;
+                    if !output.status.success() {
+                        return Err(format!(
+                            "asset verifier ({}): {}",
+                            output.status,
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        ));
+                    }
+                }
+            }
+            Ok(true)
+        }
+    }
+
+    fn fetch_published(
+        repository: &str,
+        tag: &str,
+        filename: &str,
+        dest: &Path,
+        verifier: &[String],
+    ) -> Result<Value> {
+        if verifier.is_empty() {
+            return Err("supply -- VERIFIER [ARGS...]".into());
+        }
+        let (owner, project) = repository
+            .split_once('/')
+            .ok_or("expected owner/repository")?;
+        for part in [owner, project, tag, filename] {
+            name(part)?;
+        }
+        let releases = format!("repos/{repository}/releases");
+        let release: PublishedRelease = github_json(&[&format!("{releases}/tags/{tag}")])?;
+        if release.draft || release.tag_name != tag {
+            return Err(format!("no published release for tag {tag}"));
+        }
+        let pages: Vec<Vec<PublishedAsset>> = github_json(&[
+            "--paginate",
+            "--slurp",
+            &format!("{releases}/{}/assets?per_page=100", release.id),
+        ])?;
+        let mut matches = pages
+            .into_iter()
+            .flatten()
+            .filter(|asset| asset.name == filename);
+        let asset = matches
+            .next()
+            .ok_or_else(|| format!("missing release asset {filename}"))?;
+        if matches.next().is_some() || asset.state != "uploaded" {
+            return Err(format!("ambiguous or incomplete release asset {filename}"));
+        }
+        let parent = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let stage = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let mut fetch = PublishedFetch {
+            endpoint: format!("{releases}/assets/{}", asset.id),
+            stage: &stage,
+            asset: &asset,
+            verifier,
+            identity: None,
+        };
+        if !asset_identity::validate_fetch(&mut fetch)? {
+            return Err("asset validation declined".into());
+        }
+        let (hash, size) = fetch.identity.ok_or("missing verified asset identity")?;
+        stage.persist(dest).map_err(|e| e.to_string())?;
+        Ok(value!({"asset":filename,"size":size,"sha256":hash}))
+    }
+
     fn fetch(s: &Source, a: &Asset, to: &Path, stage: &staging::Stage) -> Result<()> {
         asset(a)?;
         source(s)?;
@@ -1263,6 +1424,10 @@ mod native {
         let command = args
             .first()
             .ok_or("expected pack/assemble/adopt/install/maintain")?;
+        let (args, verifier) = match (command.as_str(), args.iter().position(|s| s == "--")) {
+            ("fetch-published", Some(end)) => (&args[..end], &args[end + 1..]),
+            _ => (args, &[][..]),
+        };
         let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let words = asset_identity::option_words(args)
             .map_err(|index| format!("missing value for {}", args[index]))?;
@@ -1346,6 +1511,13 @@ mod native {
                 get("--repository")?,
                 get("--program")?,
                 Path::new(get("--reserved")?),
+            ),
+            ProductCommand::FetchPublished => fetch_published(
+                get("--repository")?,
+                get("--tag")?,
+                get("--asset")?,
+                Path::new(get("--output")?),
+                verifier,
             ),
             ProductCommand::FetchRelease => fetch_release(
                 get("--repository")?,

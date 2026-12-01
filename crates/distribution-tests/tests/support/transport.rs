@@ -33,6 +33,9 @@ fn main() {
     if args.first().map(String::as_str) == Some("asset") {
         return asset(&args[1..]);
     }
+    if let Ok(directory) = env::var("CHRONO_FIXTURE_PUBLISHED") {
+        return published_request(&args, Path::new(&directory));
+    }
     if let Ok(directory) = env::var("CHRONO_FIXTURE_ASSET_REQUESTS") {
         return request_asset(&args, Path::new(&directory));
     }
@@ -128,4 +131,60 @@ fn asset(args: &[String]) {
     }
     eprintln!("unknown distribution asset fixture bytes");
     process::exit(93);
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn published_request(args: &[String], directory: &Path) {
+    let (action, bytes) = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/example/project/releases/tags/v1",
+        ] => ("metadata", fs::read(directory.join("metadata")).unwrap()),
+        [
+            "api",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            "repos/example/project/releases/123/assets?per_page=100",
+        ] => ("assets", fs::read(directory.join("assets")).unwrap()),
+        [
+            "api",
+            "--hostname",
+            "github.com",
+            "-H",
+            "Accept: application/octet-stream",
+            "--allow-escape-sequences",
+            "repos/example/project/releases/assets/456",
+        ] => ("download", fs::read(directory.join("payload")).unwrap()),
+        ["verify-contents", "expected manifest", staged] => {
+            assert_ne!(Path::new(staged), directory.join("destination"));
+            assert_eq!(
+                fs::read(staged).unwrap(),
+                fs::read(directory.join("payload")).unwrap()
+            );
+            ("verify", vec![])
+        }
+        _ => panic!("unexpected published asset request: {args:?}"),
+    };
+    writeln!(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join("calls"))
+            .unwrap(),
+        "{action}"
+    )
+    .unwrap();
+    io::stdout().write_all(&bytes).unwrap();
+    if env::var("CHRONO_FIXTURE_FAIL").as_deref() == Ok(action) {
+        process::exit(17);
+    }
 }

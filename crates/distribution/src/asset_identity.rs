@@ -323,7 +323,7 @@ pub fn destination(raw: &[u8], first: bool) -> (result: Destination)
     if !first { Destination::Duplicate } else { Destination::Accepted }
 }
 
-pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain, InstallHttp, FetchRelease }
+pub enum ProductCommand { Pack, Assemble, Adopt, Install, Maintain, InstallHttp, FetchRelease, FetchPublished }
 pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     ensures match cmd {
         Some(ProductCommand::Pack) => name@ == "pack"@,
@@ -333,8 +333,9 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
         Some(ProductCommand::Maintain) => name@ == "maintain"@,
         Some(ProductCommand::InstallHttp) => name@ == "install-http"@,
         Some(ProductCommand::FetchRelease) => name@ == "fetch-release"@,
+        Some(ProductCommand::FetchPublished) => name@ == "fetch-published"@,
         None => name@ != "pack"@ && name@ != "assemble"@ && name@ != "adopt"@
-            && name@ != "install"@ && name@ != "maintain"@ && name@ != "install-http"@ && name@ != "fetch-release"@,
+            && name@ != "install"@ && name@ != "maintain"@ && name@ != "install-http"@ && name@ != "fetch-release"@ && name@ != "fetch-published"@,
     },
 {
     if same_text(name, "pack") { Some(ProductCommand::Pack) }
@@ -342,9 +343,35 @@ pub fn product_command(name: &str) -> (cmd: Option<ProductCommand>)
     else if same_text(name, "adopt") { Some(ProductCommand::Adopt) }
     else if same_text(name, "install") { Some(ProductCommand::Install) }
     else if same_text(name, "maintain") { Some(ProductCommand::Maintain) }
+    else if same_text(name, "fetch-published") { Some(ProductCommand::FetchPublished) }
     else if same_text(name, "fetch-release") { Some(ProductCommand::FetchRelease) }
     else if same_text(name, "install-http") { Some(ProductCommand::InstallHttp) }
     else { None }
+}
+
+/// A legacy upload can omit its digest. Any supplied digest and the byte count must agree.
+pub fn published_bytes(size: u64, declared_size: u64, digest: Option<&str>, observed: &str)
+    -> (accepted: bool)
+    ensures accepted == (size == declared_size && match digest {
+        Some(sha) => sha@ == observed@, None => true,
+    }),
+{
+    size == declared_size && match digest { Some(sha) => same_text(sha, observed), None => true }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FetchStep { Acquire, VerifyTransport, VerifyContents }
+
+/// A caller may install the staged file only after all three observations have succeeded in order.
+pub fn validate_fetch<E, T: Transaction<FetchStep,E>>(io: &mut T) -> (out: Result<bool,E>)
+    ensures out == Ok::<bool,E>(true) ==> (
+        io.observations().len() == old(io).observations().len() + 3
+        && accepted_prefix(seq![FetchStep::Acquire, FetchStep::VerifyTransport, FetchStep::VerifyContents],
+            io.observations(), old(io).observations().len() as int, 3)),
+{
+    let steps = [FetchStep::Acquire, FetchStep::VerifyTransport, FetchStep::VerifyContents];
+    assert(steps@ =~= seq![FetchStep::Acquire, FetchStep::VerifyTransport, FetchStep::VerifyContents]);
+    run_transaction(&steps, io)
 }
 
 /// Only an expired redirect before the third attempt requests a fresh canonical URL.
@@ -404,6 +431,7 @@ pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: boo
         ProductCommand::Install => key@ == "--host-root"@,
         ProductCommand::InstallHttp => key@ == "--host-root"@ || key@ == "--pin"@
             || key@ == "--repository"@ || key@ == "--program"@ || key@ == "--reserved"@,
+        ProductCommand::FetchPublished => key@ == "--repository"@ || key@ == "--tag"@ || key@ == "--asset"@ || key@ == "--output"@,
         ProductCommand::FetchRelease => key@ == "--repository"@ || key@ == "--tag"@ || key@ == "--asset"@
             || key@ == "--output"@ || key@ == "--curl"@ || key@ == "--sha256"@ || key@ == "--expected-json"@,
         ProductCommand::Maintain => key@ == "--host-root"@ || key@ == "--keep-seconds"@,
@@ -431,6 +459,7 @@ pub fn command_option(cmd: &ProductCommand, key: &str, count: usize) -> (ok: boo
         ProductCommand::Install => same_text(key, "--host-root"),
         ProductCommand::InstallHttp => same_text(key, "--host-root") || same_text(key, "--pin")
             || same_text(key, "--repository") || same_text(key, "--program") || same_text(key, "--reserved"),
+        ProductCommand::FetchPublished => same_text(key, "--repository") || same_text(key, "--tag") || same_text(key, "--asset") || same_text(key, "--output"),
         ProductCommand::FetchRelease => same_text(key, "--repository") || same_text(key, "--tag") || same_text(key, "--asset")
             || same_text(key, "--output") || same_text(key, "--curl") || same_text(key, "--sha256") || same_text(key, "--expected-json"),
         ProductCommand::Maintain => same_text(key, "--host-root")
