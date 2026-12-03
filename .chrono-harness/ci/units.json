@@ -4,7 +4,7 @@
     "schema": "chrono-github-ci/v4",
     "workflow_path": ".github/workflows/check.yml",
     "name": "check",
-    "runs_on": "ubuntu-24.04",
+    "runs_on": "macos-15",
     "push_branches": [
       "dev",
       "main"
@@ -29,7 +29,7 @@
   "units": {
     "assets": {
       "name": "Distribution / proofs and native tests",
-      "runs_on": "ubuntu-24.04",
+      "runs_on": "macos-15",
       "timeout_minutes": 45,
       "bootstrap": [
         "/bin/sh",
@@ -59,7 +59,7 @@
   "job_gating": {
     "schema": "chrono-job-gating/v1",
     "detector": {
-      "runs_on": "ubuntu-24.04",
+      "runs_on": "macos-15",
       "timeout_minutes": 45,
       "bootstrap": [
         "/bin/sh",

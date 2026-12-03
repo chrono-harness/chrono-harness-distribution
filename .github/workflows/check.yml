@@ -14,7 +14,7 @@ concurrency:
 jobs:
   detect:
     name: Detect registered DELTA
-    runs-on: "ubuntu-24.04"
+    runs-on: "macos-15"
     timeout-minutes: 45
     outputs:
       detection: ${{ steps.detect.outputs.detection }}
@@ -51,7 +51,7 @@ jobs:
     name: "Distribution / proofs and native tests"
     needs: detect
     if: ${{ needs.detect.outputs.unit_assets == 'true' }}
-    runs-on: "ubuntu-24.04"
+    runs-on: "macos-15"
     timeout-minutes: 45
     steps:
       - name: Check out exact candidate
@@ -92,7 +92,7 @@ jobs:
     name: "check"
     needs: ["detect","unit_assets"]
     if: ${{ always() }}
-    runs-on: "ubuntu-24.04"
+    runs-on: "macos-15"
     timeout-minutes: 45
     steps:
       - name: Check out exact candidate
