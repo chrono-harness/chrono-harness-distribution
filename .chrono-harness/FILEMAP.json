@@ -1,7 +1,7 @@
 {
   "require_new_file_classification": true,
   "schema_version": 2,
-  "status": "proposed",
+  "status": "active",
   "files": [
     {
       "path": "spec/catalog.json",
@@ -134,9 +134,73 @@
       }
     },
     {
-      "path": ".chrono-harness/judges.json",
+      "path": ".chrono-harness/config-linux-x86_64-ci.json",
       "owner": "host",
-      "surface": "product",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/judges-linux-x86_64.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/config-macos-aarch64-ci.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/judges-macos-aarch64.json",
+      "owner": "host",
+      "surface": "judge-policy",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/config-macos-aarch64-workstation.json",
+      "owner": "host",
+      "surface": "judge-policy",
       "cost": "unmeasured",
       "edges": [
         {
@@ -969,7 +1033,618 @@
       }
     }
   ],
-  "project_edges": [],
+  "project_edges": [
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "judge:registration"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "judge:registration"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-filemap",
+      "to": "judge:filemap"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-filemap",
+      "to": "judge:filemap"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-projects",
+      "to": "judge:projects"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-projects",
+      "to": "judge:projects"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-routes",
+      "to": "judge:routes"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-routes",
+      "to": "judge:routes"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-cost",
+      "to": "judge:cost"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-cost",
+      "to": "judge:cost"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-mixed",
+      "to": "judge:mixed"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-mixed",
+      "to": "judge:mixed"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-workflow",
+      "to": "judge:workflow"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-workflow",
+      "to": "judge:workflow"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-harness",
+      "to": "operation:validate.delta"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-harness",
+      "to": "operation:validate.delta"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:git",
+      "to": "operation:validate.delta"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:git-executable",
+      "to": "operation:validate.delta"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:CHRONO_CHECK_SOURCE",
+      "to": "operation:validate.delta"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:PATH",
+      "to": "operation:validate.delta"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-worktree",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-worktree",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-inputs",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-inputs",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:git",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:git-executable",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:PATH",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:HOME",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-diagnostics",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-diagnostics",
+      "to": "operation:prepare.check.local"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-ci",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-ci",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-ci",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-ci",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-inputs",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-inputs",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:git",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:git-executable",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:PATH",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:HOME",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GITHUB_EVENT_NAME",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GITHUB_EVENT_PATH",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:CHRONO_WORKFLOW_REVISION",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GITHUB_REPOSITORY",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:CHRONO_CI_DETECTION",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:CHRONO_CI_NEEDS",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GITHUB_RUN_ID",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GITHUB_RUN_ATTEMPT",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GITHUB_JOB",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:GH_TOKEN",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:verus",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:PATH",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUSTUP_HOME",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUSTUP_TOOLCHAIN",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-backend",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-solver",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-vstd-proof",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-vstd-rlib",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-builtin-rlib",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-builtin-macros",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-state-machine-macros",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-verifier-driver",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:proof-verus-launcher",
+      "to": "project:distribution"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:verus",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:PATH",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUSTUP_HOME",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUSTUP_TOOLCHAIN",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-backend",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-solver",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-vstd-proof",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-vstd-rlib",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-builtin-rlib",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-builtin-macros",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:verus-state-machine-macros",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-verifier-driver",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:proof-verus-launcher",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:bash",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-host-bootstrap",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-host-bootstrap",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:cargo",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:rustc",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:rustup",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:rustfmt",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:HOME",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:TMPDIR",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:CARGO_HOME",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:SDKROOT",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:DEVELOPER_DIR",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:VERUS",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-cargo",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-rustc",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-rustfmt",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libaddr2line",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libadler2",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-liballoc",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libcfg-if",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libcompiler-builtins",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libcore",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libgetopts",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libgimli",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libhashbrown",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-liblibc",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libmemchr",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libminiz-oxide",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libobject",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libpanic-unwind",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libproc-macro",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-librustc-demangle",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-librustc-literal-escaper",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-librustc-std-workspace-alloc",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-librustc-std-workspace-core",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-librustc-std-workspace-std",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libstd",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libstd-detect",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libtest",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:rust-libunwind",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:native-bin-bash",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:native-usr-bin-ar",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:native-usr-bin-cc",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "test-execution",
+      "from": "project:distribution",
+      "to": "test:distribution-tests"
+    }
+  ],
   "cost_models": {
     "unmeasured": {
       "cpu_ms": null,
@@ -996,5 +1671,550 @@
       "timeout_seconds": 600,
       "output_limit_bytes": 2097152
     }
+  },
+  "configuration_edges": {
+    "schema": "chrono-filemap-configuration-edges/v1",
+    "configurations": [
+      {
+        "config": ".chrono-harness/config-linux-x86_64-ci.json",
+        "edges": [
+          {
+            "kind": "runtime-input",
+            "from": "input:native-lib-x86-64-linux-gnu-libc-so-6",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-lib-x86-64-linux-gnu-libm-so-6",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-lib-x86-64-linux-gnu-libmvec-so-1",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-lib64-ld-linux-x86-64-so-2",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-bin-as",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-bin-bash",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-bin-ld",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-lib-gcc-x86-64-linux-gnu-13-crtbegins-o",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-lib-gcc-x86-64-linux-gnu-13-crtends-o",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-lib-x86-64-linux-gnu-scrt1-o",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-lib-x86-64-linux-gnu-crti-o",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-lib-x86-64-linux-gnu-crtn-o",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-lib-x86-64-linux-gnu-libgcc-s-so-1",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-usr-libexec-gcc-x86-64-linux-gnu-13-collect2",
+            "to": "project:distribution-tests"
+          }
+        ]
+      },
+      {
+        "config": ".chrono-harness/config-macos-aarch64-ci.json",
+        "edges": [
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libsystem-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libc-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libiconv-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libm-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcache-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcommoncrypto-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcompiler_rt-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcopyfile-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcorecrypto-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libdispatch-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libdyld-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libkeymgr-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libmacho-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libquarantine-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libremovefile-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_asl-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_blocks-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_c-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_collections-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_configuration-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_containermanager-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_coreservices-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_darwin-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_darwindirectory-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_dnssd-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_eligibility-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_featureflags-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_info-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_kernel-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_m-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_malloc-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_networkextension-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_notify-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_platform-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_pthread-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_sandbox-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_sanitizers-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_secinit-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_symptoms-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_trace-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libunwind-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libxpc-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-applications-xcode-16-4-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ar",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-applications-xcode-16-4-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-clang",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-applications-xcode-16-4-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ld",
+            "to": "project:distribution-tests"
+          }
+        ]
+      },
+      {
+        "config": ".chrono-harness/config-macos-aarch64-workstation.json",
+        "edges": [
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libsystem-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libc-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libiconv-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-libm-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcache-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcommoncrypto-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcompiler_rt-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcopyfile-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libcorecrypto-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libdispatch-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libdyld-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libkeymgr-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libmacho-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libquarantine-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libremovefile-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_asl-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_blocks-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_c-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_collections-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_configuration-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_containermanager-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_coreservices-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_darwin-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_darwindirectory-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_dnssd-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_eligibility-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_featureflags-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_info-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_kernel-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_m-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_malloc-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_networkextension-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_notify-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_platform-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_pthread-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_sandbox-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_sanitizers-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_secinit-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_symptoms-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_trace-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libsystem_trial-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libunwind-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:sdk-usr-lib-system-libxpc-tbd",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-applications-xcode-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ar",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-applications-xcode-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-clang",
+            "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "input:native-applications-xcode-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ld",
+            "to": "project:distribution-tests"
+          }
+        ]
+      }
+    ]
   }
 }
