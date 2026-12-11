@@ -5,6 +5,14 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+use super::{
+    hex_digit as component_hex_digit, release_name as spec_component_name,
+    valid_hex as component_hex, valid_name as component_name,
+};
+#[cfg(not(verus_keep_ghost))]
+use crate::asset_identity::{valid_hex as component_hex, valid_name as component_name};
+
 verus! {
 #[derive(Clone,Copy,Debug)]
 pub enum ActionPlatform { LinuxX64, LinuxArm64, MacArm64, Unsupported }
@@ -24,6 +32,32 @@ pub fn action_platform(os: &str, arch: &str) -> (selected: ActionPlatform)
     else if same_text(os,"Linux") && same_text(arch,"ARM64") {ActionPlatform::LinuxArm64}
     else if same_text(os,"macOS") && same_text(arch,"ARM64") {ActionPlatform::MacArm64}
     else {ActionPlatform::Unsupported}
+}
+
+/// Accept only a literal step identifier and a fully pinned Git commit.
+pub fn fixed_component_identity(id: &[u8], oid: &[u8]) -> (accepted: bool)
+    ensures accepted == (spec_component_name(id@) && oid.len() == 40
+        && forall|i: int| 0 <= i < oid.len() ==> component_hex_digit(#[trigger] oid[i])),
+{
+    component_name(id) && component_hex(oid, 40)
+}
+
+/// Environment files consume each binding as one line with a single variable name.
+pub fn component_environment_bytes(name: &[u8]) -> (accepted: bool)
+    ensures accepted == (forall|j: int| 0 <= j < name.len() ==>
+        (65 <= #[trigger] name[j] <= 90 || 48 <= name[j] <= 57 || name[j] == 95)),
+{
+    let mut i = 0;
+    while i < name.len()
+        invariant i <= name.len(), forall|j:int| 0 <= j < i ==>
+            (65 <= #[trigger] name[j] <= 90 || 48 <= name[j] <= 57 || name[j] == 95),
+        decreases name.len()-i,
+    {
+        let b = name[i];
+        if !((65<=b && b<=90) || (48<=b && b<=57) || b==95) {return false;}
+        i+=1;
+    }
+    true
 }
 
 pub fn action_output(selected_executable: bool, add_to_path: bool) -> (writes: (bool,bool))
@@ -84,7 +118,7 @@ pub fn admitted_target(link: bool, present: bool, expected: bool) -> (allowed: b
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use native::{Failure, run, run_action};
+pub use native::{Failure, run, run_action, run_fixed_components};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
@@ -92,7 +126,7 @@ mod native {
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         env,
         ffi::OsString,
         fs,
@@ -799,14 +833,13 @@ mod native {
         deserializer.deserialize_map(Tools)
     }
 
-    pub fn run_action(args: &[String]) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let [program, pin] = args else {
-            return fail("expected install-component-action PROGRAM RECIPE");
-        };
-        let read = |key: &str| env::var(key).map_err(|_| Failure::from(format!("missing {key}")));
-        let os = read("RUNNER_OS")?;
-        let arch = read("RUNNER_ARCH")?;
+    fn action_env(key: &str) -> Result<String> {
+        env::var(key).map_err(|_| Failure::from(format!("missing {key}")))
+    }
+
+    fn action_platform_key() -> Result<&'static str> {
+        let os = action_env("RUNNER_OS")?;
+        let arch = action_env("RUNNER_ARCH")?;
         use super::ActionPlatform;
         let platform = match super::action_platform(&os, &arch) {
             ActionPlatform::LinuxX64 => "linux-x64",
@@ -819,8 +852,18 @@ mod native {
                 });
             }
         };
-        let recipe: ActionPin =
-            toml::from_str(&fs::read_to_string(pin)?).map_err(|e| e.to_string())?;
+        Ok(platform)
+    }
+
+    fn install_action_program(
+        program: &str,
+        contents: &str,
+        platform: &str,
+        repository: Option<&str>,
+    ) -> Result<(PathBuf, bool)> {
+        use std::os::unix::fs::PermissionsExt;
+        let recipe: ActionPin = toml::from_str(contents).map_err(|e| e.to_string())?;
+        let mut binaries = BTreeSet::new();
         let mut selected = Vec::new();
         for row in recipe.tools {
             if !asset_identity::valid_name(row.bin.as_bytes()) {
@@ -832,6 +875,25 @@ mod native {
                 .find(|(name, _)| name == platform)
                 .map(|(_, value)| value)
                 .ok_or_else(|| format!("{} has no fixed release asset for {platform}", row.bin))?;
+            if let Some(repository) = repository {
+                let release = format!("https://github.com/{repository}/releases/download/");
+                let suffix = asset
+                    .url
+                    .strip_prefix(&release)
+                    .ok_or("asset outside its registered release repository".to_owned())?;
+                if !suffix.split_once('/').is_some_and(|(tag, file)| {
+                    [tag, file]
+                        .iter()
+                        .all(|value| asset_identity::valid_name(value.as_bytes()))
+                }) || !asset
+                    .checksum
+                    .strip_prefix("sha256:")
+                    .is_some_and(|hash| asset_identity::valid_hex(hash.as_bytes(), 64))
+                    || !binaries.insert(row.bin.clone())
+                {
+                    return fail("invalid or duplicate registered component asset");
+                }
+            }
             selected.push((row.bin, asset));
         }
         // The job consumes installed executables after this process exits. Failures after
@@ -839,7 +901,7 @@ mod native {
         let directory = tempfile::Builder::new()
             .prefix("chrono-component.")
             .rand_bytes(8)
-            .tempdir_in(read("RUNNER_TEMP")?)?
+            .tempdir_in(action_env("RUNNER_TEMP")?)?
             .keep();
         let nonce = directory
             .file_name()
@@ -876,7 +938,17 @@ mod native {
         let usable = asset_identity::valid_name(program.as_bytes())
             && fs::metadata(&executable)
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        let (add_path, output) = super::action_output(usable, read("ADD_TO_PATH")? == "true");
+        Ok((executable, usable))
+    }
+
+    pub fn run_action(args: &[String]) -> Result<()> {
+        let [program, pin] = args else {
+            return fail("expected install-component-action PROGRAM RECIPE");
+        };
+        let platform = action_platform_key()?;
+        let (executable, usable) =
+            install_action_program(program, &fs::read_to_string(pin)?, platform, None)?;
+        let (add_path, output) = super::action_output(usable, action_env("ADD_TO_PATH")? == "true");
         if !output {
             return Err(Failure {
                 status: 1,
@@ -887,10 +959,14 @@ mod native {
             Ok(fs::OpenOptions::new()
                 .append(true)
                 .create(true)
-                .open(read(key)?)?)
+                .open(action_env(key)?)?)
         };
         if add_path {
-            writeln!(append("GITHUB_PATH")?, "{}", directory.display())?;
+            writeln!(
+                append("GITHUB_PATH")?,
+                "{}",
+                executable.parent().unwrap().display()
+            )?;
         }
         writeln!(
             append("GITHUB_OUTPUT")?,
@@ -898,6 +974,200 @@ mod native {
             executable.display(),
             pin
         )?;
+        Ok(())
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Bindings {
+        components: Vec<ComponentBinding>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ComponentBinding {
+        repository: String,
+        program: String,
+        environment: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Composite {
+        runs: CompositeRuns,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CompositeRuns {
+        using: String,
+        steps: Vec<CompositeStep>,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum CompositeStep {
+        Component(ComponentStep),
+        Publish(PublishStep),
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ComponentStep {
+        id: String,
+        uses: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PublishStep {
+        shell: String,
+        env: BTreeMap<String, String>,
+        run: String,
+    }
+
+    fn registered_components(bindings: Bindings) -> Result<BTreeMap<String, ComponentBinding>> {
+        let mut registry = BTreeMap::new();
+        let mut variables = BTreeSet::new();
+        for row in bindings.components {
+            let repository = row
+                .repository
+                .strip_prefix("chrono-harness/")
+                .ok_or_else(|| format!("unexpected component repository {}", row.repository))?;
+            if !asset_identity::valid_name(repository.as_bytes())
+                || !asset_identity::valid_name(row.program.as_bytes())
+                || !row.environment.starts_with("CHRONO_CI_")
+                || !row.environment.ends_with("_EXECUTABLE")
+                || !super::component_environment_bytes(row.environment.as_bytes())
+                || !variables.insert(row.environment.clone())
+            {
+                return fail("invalid or duplicate component registration");
+            }
+            if registry.insert(row.repository.clone(), row).is_some() {
+                return fail("duplicate component repository");
+            }
+        }
+        Ok(registry)
+    }
+
+    fn fixed_plan<'a>(
+        action: &Composite,
+        registry: &'a BTreeMap<String, ComponentBinding>,
+    ) -> Result<Vec<(&'a ComponentBinding, String)>> {
+        let Some((CompositeStep::Publish(publish), components)) = action.runs.steps.split_last()
+        else {
+            return fail("expected fixed components followed by their environment mapping");
+        };
+        if action.runs.using != "composite"
+            || publish.shell != "bash"
+            || components.is_empty()
+            || publish.env.len() != components.len()
+        {
+            return fail("invalid fixed component action structure");
+        }
+        let mut ids = BTreeSet::new();
+        let mut variables = BTreeSet::new();
+        let mut expected_writes = BTreeSet::new();
+        let mut plan = Vec::new();
+        for step in components {
+            let CompositeStep::Component(step) = step else {
+                return fail("unexpected component step");
+            };
+            let (repository, oid) = step
+                .uses
+                .split_once('@')
+                .ok_or("missing fixed component revision".to_owned())?;
+            let binding = registry
+                .get(repository)
+                .ok_or_else(|| format!("unregistered component {repository}"))?;
+            if !super::fixed_component_identity(step.id.as_bytes(), oid.as_bytes())
+                || !ids.insert(&step.id)
+                || !variables.insert(&binding.environment)
+            {
+                return fail("invalid or duplicate fixed component selection");
+            }
+            let expression = format!("${{{{ steps.{}.outputs.executable }}}}", step.id);
+            if publish.env.get(&binding.environment) != Some(&expression) {
+                return fail(format!(
+                    "unexpected historical binding for {}",
+                    binding.environment
+                ));
+            }
+            expected_writes.insert(format!(
+                r#"printf '{}=%s\n' "${}" >> "$GITHUB_ENV""#,
+                binding.environment, binding.environment
+            ));
+            plan.push((binding, oid.to_owned()));
+        }
+        let lines = publish.run.lines().collect::<Vec<_>>();
+        if lines.len() != expected_writes.len()
+            || !lines.into_iter().all(|line| expected_writes.remove(line))
+        {
+            return fail("unsupported historical environment publication");
+        }
+        Ok(plan)
+    }
+
+    pub fn run_fixed_components(args: &[String]) -> Result<()> {
+        let [action_flag, action_path, bindings_flag, bindings_path] = args else {
+            return fail("expected install-fixed-components --action PATH --bindings PATH");
+        };
+        if action_flag != "--action" || bindings_flag != "--bindings" {
+            return fail("expected --action PATH --bindings PATH");
+        }
+        let bytes = match fs::symlink_metadata(action_path) {
+            Ok(meta) if meta.is_file() => fs::read(action_path)?,
+            Ok(_) => return fail("expected a regular fixed component action file"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let action: Composite = serde_yaml_ng::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let bindings: Bindings =
+            serde_json::from_slice(&fs::read(bindings_path)?).map_err(|e| e.to_string())?;
+        let registry = registered_components(bindings)?;
+        let components = fixed_plan(&action, &registry)?;
+        let platform = action_platform_key()?;
+        let recipes = tempfile::Builder::new()
+            .prefix("chrono-component-pins.")
+            .tempdir_in(action_env("RUNNER_TEMP")?)?
+            .keep();
+        let mut published = String::new();
+        for (binding, oid) in components {
+            let url = format!(
+                "https://raw.githubusercontent.com/{}/{oid}/mise.toml",
+                binding.repository
+            );
+            let recipe = recipes.join(format!("{}-{oid}.toml", binding.program));
+            checked(
+                Command::new("curl")
+                    .args([
+                        "--disable",
+                        "--fail",
+                        "--silent",
+                        "--show-error",
+                        "--location",
+                        &url,
+                        "--output",
+                    ])
+                    .arg(&recipe),
+                false,
+            )?;
+            let (executable, usable) = install_action_program(
+                &binding.program,
+                &fs::read_to_string(recipe)?,
+                platform,
+                Some(&binding.repository),
+            )?;
+            if !usable {
+                return fail(format!("missing executable {}", binding.program));
+            }
+            let path = executable
+                .to_str()
+                .ok_or("invalid component path".to_owned())?;
+            if path.contains(['\r', '\n']) {
+                return fail("invalid component environment path");
+            }
+            published.push_str(&format!("{}={path}\n", binding.environment));
+        }
+        fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(action_env("GITHUB_ENV")?)?
+            .write_all(published.as_bytes())?;
         Ok(())
     }
 
