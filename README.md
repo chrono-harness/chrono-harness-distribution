@@ -31,3 +31,7 @@
 调用方持有包内清单身份时，运行 `chrono-distribution fetch-published --repository OWNER/REPO --tag TAG --asset NAME --output FILE -- VERIFIER [ARG...]`。该入口使用已认证的 GitHub CLI 读取已发布标签和完整资产列表，按资产 ID 下载暂存文件。它核对发布方声明的长度及提供的 SHA-256，再把暂存路径作为最后一个参数传给调用方的只读校验命令。命令须以退出码报告结果。校验全部通过后才原子替换 FILE。
 
 Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。PATH 相对于宿主，列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。
+
+历史宿主的固定组件由当前工作流调用 `chrono-distribution install-fixed-components --action ACTION --bindings BINDINGS` 安装。ACTION 是历史宿主的 fixed-components/action.yml。文件缺席时退出 0。BINDINGS 从当前受信工作流修订读取，格式为 `{"components":[{"repository":"chrono-harness/chrono-harness-runner","program":"chrono-harness","environment":"CHRONO_CI_HARNESS_EXECUTABLE"}]}`。调用方负责绑定历史宿主提交的来源。
+
+程序按 Action 的选择顺序从各组织组件的完整提交读取 mise.toml，在 RUNNER_TEMP 留存原配方，核验所选平台每个发行程序的 SHA-256 和权限。所有组件成功后一次追加 GITHUB_ENV，后续步骤即可使用对应的 CHRONO_CI_*_EXECUTABLE。平台取 RUNNER_OS 和 RUNNER_ARCH。支持历史清单中的固定 uses、直接 executable 环境映射和对应的 printf 发布格式。未知声明和校验错误退出 1，平台不受支持退出 2，下载故障保留 curl 的退出码。
