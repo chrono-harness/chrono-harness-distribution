@@ -6,23 +6,25 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
-pub fn action_platform(os: &str, arch: &str) -> (selected: Option<&'static str>)
+#[derive(Clone,Copy,Debug)]
+pub enum ActionPlatform { LinuxX64, LinuxArm64, MacArm64, Unsupported }
+
+pub fn action_platform(os: &str, arch: &str) -> (selected: ActionPlatform)
     ensures
-        (selected == Some("linux-x64")) == (os@ == "Linux"@ && arch@ == "X64"@),
-        (selected == Some("linux-arm64")) == (os@ == "Linux"@ && arch@ == "ARM64"@),
-        (selected == Some("macos-arm64")) == (os@ == "macOS"@ && arch@ == "ARM64"@),
-        selected.is_none() == !((os@ == "Linux"@ && (arch@ == "X64"@ || arch@ == "ARM64"@)) || (os@ == "macOS"@ && arch@ == "ARM64"@)),
+        (selected is LinuxX64) == (os@ == "Linux"@ && arch@ == "X64"@),
+        (selected is LinuxArm64) == (os@ == "Linux"@ && arch@ == "ARM64"@),
+        (selected is MacArm64) == (os@ == "macOS"@ && arch@ == "ARM64"@),
+        (selected is Unsupported) == !((os@ == "Linux"@ && (arch@ == "X64"@ || arch@ == "ARM64"@)) || (os@ == "macOS"@ && arch@ == "ARM64"@)),
 {
     #[cfg(verus_keep_ghost)]
     use super::same_text;
     #[cfg(not(verus_keep_ghost))]
     use crate::asset_identity::same_text;
-    proof {reveal_strlit("Linux");reveal_strlit("macOS");reveal_strlit("X64");reveal_strlit("ARM64");
-        reveal_strlit("linux-x64");reveal_strlit("linux-arm64");reveal_strlit("macos-arm64");}
-    if same_text(os,"Linux") && same_text(arch,"X64") {Some("linux-x64")}
-    else if same_text(os,"Linux") && same_text(arch,"ARM64") {Some("linux-arm64")}
-    else if same_text(os,"macOS") && same_text(arch,"ARM64") {Some("macos-arm64")}
-    else {None}
+    proof {reveal_strlit("Linux");reveal_strlit("macOS");reveal_strlit("X64");reveal_strlit("ARM64");}
+    if same_text(os,"Linux") && same_text(arch,"X64") {ActionPlatform::LinuxX64}
+    else if same_text(os,"Linux") && same_text(arch,"ARM64") {ActionPlatform::LinuxArm64}
+    else if same_text(os,"macOS") && same_text(arch,"ARM64") {ActionPlatform::MacArm64}
+    else {ActionPlatform::Unsupported}
 }
 
 pub fn action_output(selected_executable: bool, add_to_path: bool) -> (writes: (bool,bool))
@@ -718,10 +720,18 @@ mod native {
         let read = |key: &str| env::var(key).map_err(|_| Failure::from(format!("missing {key}")));
         let os = read("RUNNER_OS")?;
         let arch = read("RUNNER_ARCH")?;
-        let platform = super::action_platform(&os, &arch).ok_or_else(|| Failure {
-            status: 2,
-            message: Some(format!("Unsupported platform {os}/{arch}")),
-        })?;
+        use super::ActionPlatform;
+        let platform = match super::action_platform(&os, &arch) {
+            ActionPlatform::LinuxX64 => "linux-x64",
+            ActionPlatform::LinuxArm64 => "linux-arm64",
+            ActionPlatform::MacArm64 => "macos-arm64",
+            ActionPlatform::Unsupported => {
+                return Err(Failure {
+                    status: 2,
+                    message: Some(format!("Unsupported platform {os}/{arch}")),
+                });
+            }
+        };
         let recipe: ActionPin =
             toml::from_str(&fs::read_to_string(pin)?).map_err(|e| e.to_string())?;
         let mut selected = Vec::new();

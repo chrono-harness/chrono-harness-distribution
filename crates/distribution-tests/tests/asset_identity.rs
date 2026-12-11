@@ -57,13 +57,13 @@ fn expect(ok: bool)
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn action_install_selects_only_the_three_published_runner_platforms() {
-    #[cfg(verus_keep_ghost)] use policy::mise_install::{action_platform,action_output};
-    #[cfg(not(verus_keep_ghost))] use chrono_distribution::mise_install::{action_platform,action_output};
-    expect(policy::same_text(action_platform("Linux","X64").unwrap(),"linux-x64"));
-    expect(policy::same_text(action_platform("Linux","ARM64").unwrap(),"linux-arm64"));
-    expect(policy::same_text(action_platform("macOS","ARM64").unwrap(),"macos-arm64"));
-    expect(action_platform("macOS","X64").is_none());
-    expect(action_platform("Windows","X64").is_none());
+    #[cfg(verus_keep_ghost)] use policy::mise_install::{ActionPlatform,action_platform,action_output};
+    #[cfg(not(verus_keep_ghost))] use chrono_distribution::mise_install::{ActionPlatform,action_platform,action_output};
+    expect(action_platform("Linux","X64") matches ActionPlatform::LinuxX64);
+    expect(action_platform("Linux","ARM64") matches ActionPlatform::LinuxArm64);
+    expect(action_platform("macOS","ARM64") matches ActionPlatform::MacArm64);
+    expect(action_platform("macOS","X64") matches ActionPlatform::Unsupported);
+    expect(action_platform("Windows","X64") matches ActionPlatform::Unsupported);
     expect(action_output(false,true)==(false,false));
     expect(action_output(true,false)==(false,true));
     expect(action_output(true,true)==(true,true));
