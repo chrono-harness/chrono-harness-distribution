@@ -21,7 +21,7 @@
     {
       "id": "filemap",
       "executable": ".chrono-harness/bin/chrono-judge-filemap",
-      "sha256": "660d60b14c5108c35ea308dc6ee84e20a4b544f7fd77b7c2946b12cfad4e1245",
+      "sha256": "7cadda0278d6feab893718316995d836d6cd716c3c8346fbd95eb79e914b0e12",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -33,7 +33,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.15"
+      "version": "0.1.18"
     },
     {
       "id": "projects",
