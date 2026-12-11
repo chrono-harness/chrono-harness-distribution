@@ -27,6 +27,14 @@ use std::{
 #[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if env::args_os()
+        .next()
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .is_some_and(|n| n == "mise")
+    {
+        return fixture_mise(&args);
+    }
     if args.first().map(String::as_str) == Some("bootstrap") {
         process::exit(bootstrap::dispatch(&args[1..]));
     }
@@ -186,5 +194,30 @@ fn published_request(args: &[String], directory: &Path) {
     io::stdout().write_all(&bytes).unwrap();
     if env::var("CHRONO_FIXTURE_FAIL").as_deref() == Ok(action) {
         process::exit(17);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn fixture_mise(args: &[String]) {
+    let fixture = std::path::PathBuf::from(env::var_os("CHRONO_MISE_FIXTURE").unwrap());
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(fixture.join("calls"))
+        .unwrap();
+    writeln!(log, "{}", serde_json::to_string(args).unwrap()).unwrap();
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["settings", "get", "disable_tools"] => println!("[]"),
+        ["-C", temp, "install", tools @ ..] => {
+            assert!(Path::new(temp).join("mise.toml").is_file());
+            assert!(tools.is_empty() || tools == ["http:fixture@1.2.3"]);
+            if env::var_os("CHRONO_FAIL_MISE").is_some() {
+                eprintln!("fixture install failed");
+                process::exit(9);
+            }
+        }
+        ["-C", _, "which", "fixture"] => println!("{}", fixture.join("fixture").display()),
+        _ => panic!("unexpected mise request: {args:?}"),
     }
 }

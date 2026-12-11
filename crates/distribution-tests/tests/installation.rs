@@ -1367,3 +1367,59 @@ fn published_fetch_verifies_the_selected_bytes_before_replacing_the_destination(
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+fn mise_install_verifies_the_actual_file_before_replacing_the_old_selection() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join("host with spaces");
+    let config = root.join(".config/mise/conf.d");
+    let selection = root.join(".chrono-harness/state/tool-selection");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&selection).unwrap();
+    let receipt = selection.join("versions.toml");
+    let old = b"# retain the previous selection\n";
+    fs::write(&receipt, old).unwrap();
+    let fake = stage.path().join("mise");
+    symlink(env!("CARGO_BIN_EXE_distribution-transport-fixture"), &fake).unwrap();
+    let target = stage.path().join("fixture");
+    let bytes = b"actual verified installation";
+    let digest = hex::encode(Sha256::digest(bytes));
+    let pin = format!(
+        "[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{digest}\"}}\nmacos-arm64={{checksum=\"sha256:{digest}\"}}\n"
+    );
+    fs::write(config.join("chrono-harness.toml"), &pin).unwrap();
+    let request = ".chrono-harness/request.json";
+    save(
+        &root.join(request),
+        &json!({"selection":"receipt","bind_registered":false,
+        "tools":[{"command":"fixture","repository":"example/fixture","selector":"pinned"}],
+        "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
+    );
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-mise", "--host-root"])
+        .arg(&root)
+        .args(["--request", request])
+        .env_remove("CHRONO_TOOL_CHANNEL")
+        .env_remove("CHRONO_CI_FIXED_PINS")
+        .env("PATH", stage.path())
+        .env("CHRONO_MISE_FIXTURE", stage.path());
+    fs::write(&target, b"wrong").unwrap();
+    let result = cmd.output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        result.stderr,
+        format!("SHA-256 mismatch for {}\n", target.display()).as_bytes()
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), old);
+    let result = cmd.env("CHRONO_FAIL_MISE", "yes").output().unwrap();
+    assert_eq!(result.status.code(), Some(9), "{result:?}");
+    assert_eq!(result.stderr, b"fixture install failed\n");
+    assert_eq!(fs::read(&receipt).unwrap(), old);
+    fs::write(&target, bytes).unwrap();
+    let result = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    assert!(!receipt.exists());
+    assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
+}
