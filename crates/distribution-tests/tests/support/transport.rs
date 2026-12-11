@@ -27,13 +27,10 @@ use std::{
 #[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    if env::args_os()
-        .next()
-        .as_deref()
-        .and_then(|p| Path::new(p).file_name())
-        .is_some_and(|n| n == "mise")
-    {
-        return fixture_mise(&args);
+    if let Some(directory) = env::var_os("CHRONO_MISE_FIXTURE") {
+        let name = env::args_os().next().unwrap();
+        let name = Path::new(&name).file_name().unwrap().to_str().unwrap();
+        return fixture_install_command(name, &args, Path::new(&directory));
     }
     if args.first().map(String::as_str) == Some("bootstrap") {
         process::exit(bootstrap::dispatch(&args[1..]));
@@ -198,26 +195,104 @@ fn published_request(args: &[String], directory: &Path) {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn fixture_mise(args: &[String]) {
-    let fixture = std::path::PathBuf::from(env::var_os("CHRONO_MISE_FIXTURE").unwrap());
+fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
     let mut log = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(fixture.join("calls"))
         .unwrap();
-    writeln!(log, "{}", serde_json::to_string(args).unwrap()).unwrap();
+    writeln!(log, "{}", serde_json::to_string(&(name, args)).unwrap()).unwrap();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["settings", "get", "disable_tools"] => println!("[]"),
-        ["-C", temp, "install", tools @ ..] => {
+    match (name, words.as_slice()) {
+        ("mise", ["settings", "get", "disable_tools"]) => {
+            println!(
+                "{}",
+                env::var("FIXTURE_DISABLED").unwrap_or_else(|_| "[]".into())
+            );
+        }
+        ("mise", ["-C", temp, "install", tools @ ..]) => {
             assert!(Path::new(temp).join("mise.toml").is_file());
-            assert!(tools.is_empty() || tools == ["http:fixture@1.2.3"]);
+            for tool in tools {
+                assert!(
+                    matches!(tool.split_once('@'), Some(("http:fixture" | "http:profile", version)) if !version.is_empty())
+                );
+            }
             if env::var_os("CHRONO_FAIL_MISE").is_some() {
                 eprintln!("fixture install failed");
                 process::exit(9);
             }
         }
-        ["-C", _, "which", "fixture"] => println!("{}", fixture.join("fixture").display()),
-        _ => panic!("unexpected mise request: {args:?}"),
+        ("mise", ["-C", _, "which", command]) => println!("{}", fixture.join(command).display()),
+        ("mise", ["which", command]) => {
+            println!("{}", fixture.join("ambient").join(command).display())
+        }
+        (
+            "curl",
+            [
+                "--disable",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                url,
+                "-o",
+                dest,
+            ],
+        ) => {
+            assert!(url.starts_with("https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v1.2.3/chrono-host-release-"));
+            assert!(url.contains("?request=chrono-install."));
+            if env::var_os("FIXTURE_BAD_SEED").is_some() {
+                fs::write(dest, b"unexpected seed bytes").unwrap();
+            } else {
+                fs::copy(env::current_exe().unwrap(), dest).unwrap();
+            }
+        }
+        (
+            "chrono-host-release",
+            [
+                "resolve-install-v1",
+                "--download-pages",
+                "example/project",
+                pages,
+            ],
+        ) => {
+            if env::var_os("FIXTURE_API_ERROR").is_some() {
+                process::exit(22);
+            }
+            fs::create_dir(pages).unwrap();
+            fs::write(Path::new(pages).join("000001.json"), b"[]").unwrap();
+        }
+        (
+            "chrono-host-release",
+            [
+                "resolve-install-v1",
+                "--fresh-mise-tool",
+                command,
+                "example/project",
+                selector,
+                linux,
+                mac,
+                page,
+            ],
+        ) => {
+            assert_eq!(*linux, format!("{command}-linux-x86_64"));
+            assert_eq!(*mac, format!("{command}-macos-aarch64"));
+            assert!(Path::new(page).ends_with("project/000001.json"));
+            let version = match *selector {
+                "stable" => "2.0.0",
+                "preview" => "2.1.0-alpha.1",
+                "v2.4.1-rc.2" => "2.4.1-rc.2",
+                "v1.2.3" => "1.2.3",
+                "v9.9.9" => process::exit(2),
+                other => panic!("unregistered selector {other}"),
+            };
+            let recipe = fs::read_to_string(fixture.join(format!("{command}.toml"))).unwrap();
+            print!("{}", recipe.replace("VERSION", version));
+        }
+        _ => panic!("unexpected install command: {name} {args:?}"),
     }
 }

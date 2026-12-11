@@ -1499,3 +1499,215 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     assert_eq!(result.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
     assert_eq!(fs::read(&calls).unwrap(), before);
 }
+
+#[cfg(test)]
+#[test]
+fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join("host with spaces");
+    let config = root.join(".config/mise/conf.d");
+    let harness = root.join(".chrono-harness");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&harness).unwrap();
+    let model = Path::new(env!("CARGO_BIN_EXE_distribution-transport-fixture"));
+    for name in ["mise", "curl"] {
+        symlink(model, stage.path().join(name)).unwrap();
+    }
+    let (seed, _) = file_identity(model).unwrap();
+    let recipe = |name: &str, version: &str| {
+        let digest = hex::encode(Sha256::digest(name.as_bytes()));
+        format!(
+            "[tools.\"http:{name}\"]\nversion=\"{version}\"\n[tools.\"http:{name}\".platforms]\nlinux-x64={{checksum=\"sha256:{digest}\"}}\nmacos-arm64={{checksum=\"sha256:{digest}\"}}\n"
+        )
+    };
+    for name in ["fixture", "profile"] {
+        fs::write(stage.path().join(name), name).unwrap();
+        fs::write(
+            stage.path().join(format!("{name}.toml")),
+            recipe(name, "VERSION"),
+        )
+        .unwrap();
+    }
+    let request = harness.join("request.json");
+    let mut plan = json!({"selection":"receipt","bind_registered":false,"tools":[
+        {"command":"fixture","repository":"example/project","selector":"v1.2.3"},
+        {"command":"profile","repository":"example/project","selector":"preview"}],
+        "resolver":{"version":"1.2.3","linux_sha256":seed,"macos_sha256":seed}});
+    save(&request, &plan);
+    let receipt = harness.join("state/tool-selection/versions.toml");
+    let legacy = config.join("zz-chrono-harness-resolved.toml");
+    let logs = stage.path().join("calls");
+    let run = |envs: &[(&str, &str)], status| {
+        fs::write(&logs, b"").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args(["install-mise", "--host-root"])
+            .arg(&root)
+            .args(["--request", ".chrono-harness/request.json"])
+            .env_remove("CHRONO_CI_FIXED_PINS")
+            .env_remove("CHRONO_TOOL_CHANNEL")
+            .envs(envs.iter().copied())
+            .env("PATH", stage.path())
+            .env("CHRONO_MISE_FIXTURE", stage.path())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(status), "{envs:?}: {result:?}");
+        let log = fs::read_to_string(&logs)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<(String, Vec<String>)>(line).unwrap())
+            .collect::<Vec<_>>();
+        (log, result.stderr)
+    };
+    let record = |name: &str, version: &str| {
+        let digest = hex::encode(Sha256::digest(name.as_bytes()));
+        format!("{name} = [\"{version}\", \"sha256:{digest}\", \"sha256:{digest}\"]\n")
+    };
+    fs::write(&legacy, b"previous host selection").unwrap();
+    for (fault, status) in [("FIXTURE_BAD_SEED", 1), ("FIXTURE_API_ERROR", 22)] {
+        let (calls, _) = run(&[(fault, "1")], status);
+        assert!(!receipt.exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"previous host selection");
+        if fault == "FIXTURE_BAD_SEED" {
+            assert!(calls.iter().all(|(name, _)| name != "chrono-host-release"));
+        }
+    }
+    let (calls, _) = run(&[], 0);
+    assert_eq!(calls.iter().filter(|(name, _)| name == "curl").count(), 1);
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(_, args)| args.get(1).is_some_and(|s| s == "--download-pages"))
+            .count(),
+        1
+    );
+    let installs: Vec<_> = calls
+        .iter()
+        .filter(|(n, args)| n == "mise" && args.get(2).is_some_and(|s| s == "install"))
+        .map(|(_, args)| &args[3..])
+        .collect();
+    assert_eq!(
+        installs,
+        vec![
+            vec!["http:fixture@1.2.3", "http:profile@2.1.0-alpha.1"],
+            vec![]
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(&receipt).unwrap(),
+        record("fixture", "1.2.3") + &record("profile", "2.1.0-alpha.1")
+    );
+    assert!(!legacy.exists());
+    let fixed = stage.path().join("CI fixed.toml");
+    fs::write(&fixed, recipe("profile", "8.3.1")).unwrap();
+    run(&[("CHRONO_CI_FIXED_PINS", fixed.to_str().unwrap())], 0);
+    assert_eq!(
+        fs::read_to_string(&receipt).unwrap(),
+        record("fixture", "1.2.3") + &record("profile", "8.3.1")
+    );
+    for (channel, version) in [
+        ("stable", "2.0.0"),
+        ("preview", "2.1.0-alpha.1"),
+        ("v2.4.1-rc.2", "2.4.1-rc.2"),
+    ] {
+        run(
+            &[
+                ("CHRONO_CI_FIXED_PINS", fixed.to_str().unwrap()),
+                ("CHRONO_TOOL_CHANNEL", channel),
+            ],
+            0,
+        );
+        assert_eq!(
+            fs::read_to_string(&receipt).unwrap(),
+            record("fixture", version) + &record("profile", version)
+        );
+    }
+    let previous = fs::read(&receipt).unwrap();
+    for (channel, status) in [("v9.9.9", 2), ("all", 1), ("", 1), ("v1.2.3\nbad", 1)] {
+        let (calls, _) = run(&[("CHRONO_TOOL_CHANNEL", channel)], status);
+        if status == 1 {
+            assert!(calls.is_empty());
+        }
+        assert_eq!(fs::read(&receipt).unwrap(), previous);
+    }
+    run(&[("FIXTURE_DISABLED", r#"["http:fixture"]"#)], 0);
+    assert_eq!(
+        fs::read_to_string(&receipt).unwrap(),
+        record("profile", "2.1.0-alpha.1")
+    );
+    let (calls, _) = run(
+        &[("FIXTURE_DISABLED", r#"["http:fixture","http:profile"]"#)],
+        0,
+    );
+    assert!(calls.iter().all(|(name, _)| name == "mise"));
+    assert!(!receipt.exists());
+    plan["selection"] = json!("mise-overlay");
+    save(&request, &plan);
+    run(&[("CHRONO_TOOL_CHANNEL", "stable")], 0);
+    let projected = recipe("fixture", "2.0.0") + &recipe("profile", "2.0.0");
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), projected);
+    run(&[("CHRONO_FAIL_MISE", "1")], 9);
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), projected);
+    run(
+        &[("FIXTURE_DISABLED", r#"["http:fixture","http:profile"]"#)],
+        0,
+    );
+    assert!(!legacy.exists());
+}
+
+#[cfg(test)]
+#[test]
+fn mise_registry_rejects_invalid_config_selectors_before_starting_the_installer() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().canonicalize().unwrap().join("host");
+    let harness = root.join(".chrono-harness");
+    let selection = harness.join("state/tool-selection");
+    fs::create_dir_all(&selection).unwrap();
+    fs::create_dir_all(root.join(".config/mise/conf.d")).unwrap();
+    let receipt = selection.join("versions.toml");
+    fs::write(&receipt, b"previous receipt").unwrap();
+    let model = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    symlink(model, stage.path().join("mise")).unwrap();
+    let platform = if cfg!(target_os = "macos") {
+        "macos-aarch64"
+    } else {
+        "linux-x86_64"
+    };
+    save(
+        &harness.join("request.json"),
+        &json!({"selection":"receipt","bind_registered":true,
+        "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
+        "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
+    );
+    let registry = harness.join("config.json");
+    symlink(stage.path(), harness.join("linked")).unwrap();
+    for (selected, status) in [
+        (Value::Null, 5),
+        (json!("../outside.json"), 1),
+        (json!("/outside.json"), 1),
+        (json!(".chrono-harness/absent.json"), 1),
+        (json!(".chrono-harness/linked/foreign.json"), 1),
+    ] {
+        save(
+            &registry,
+            &json!({"schema":"chrono-git-configs/v1","platforms":{(platform):selected}}),
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args(["install-mise", "--host-root"])
+            .arg(&root)
+            .args(["--request", ".chrono-harness/request.json"])
+            .env_remove("CHRONO_TOOL_CHANNEL")
+            .env("PATH", stage.path())
+            .env("CHRONO_MISE_FIXTURE", stage.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(status), "{selected}: {output:?}");
+        if selected == json!(".chrono-harness/linked/foreign.json") {
+            assert_eq!(
+                output.stderr,
+                b"Symbolic link in host config path: .chrono-harness/linked\n"
+            );
+        }
+        assert!(!stage.path().join("calls").exists());
+        assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    }
+}
