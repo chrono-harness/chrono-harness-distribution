@@ -81,6 +81,12 @@ mod native {
         }
     }
 
+    // Assembly reads this declaration from the verified platform executable.
+    #[used]
+    #[cfg_attr(target_os = "macos", unsafe(link_section = "__TEXT,__chrono_launch"))]
+    #[cfg_attr(target_os = "linux", unsafe(link_section = ".chrono_launch"))]
+    static RELEASE_COMMAND: [u8; 17] = *b"launch-release-v1";
+
     pub(super) fn run() -> Result<(), Failure<String>> {
         let mut args = Vec::new();
         for (index, raw) in std::env::args_os().enumerate() {
@@ -94,6 +100,15 @@ mod native {
         {
             return chrono_distribution::mise_install::run_action(&args[1..])
                 .map_err(|e| Failure::Install(e.status, e.message));
+        }
+        if args
+            .first()
+            .is_some_and(|op| op.as_bytes() == &RELEASE_COMMAND)
+        {
+            return chrono_distribution::launch_release(&args[1..], |report| {
+                publish(Ok(report), &mut io::stdout().lock())
+            })
+            .map_err(|(code, message)| Failure::Install(code, message));
         }
         if args
             .first()

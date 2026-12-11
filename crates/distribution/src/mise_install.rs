@@ -50,6 +50,29 @@ pub fn recipe(disabled: bool, pinned: bool, fixed: bool, overridden: bool) -> (r
     else if fixed && !overridden { Recipe::FixedCi } else { Recipe::Resolve }
 }
 
+/// Compare the entire registered command prefix before selecting a binding.
+pub fn registered_prefix(program: &[u8], prefix: &[u8]) -> (selected: bool)
+    ensures selected == (prefix.len() <= program.len() &&
+        forall|i: int| 0 <= i < prefix.len() ==> #[trigger] program@[i] == prefix@[i]),
+{
+    if prefix.len() > program.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len()
+        invariant i <= prefix.len() <= program.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] program@[j] == prefix@[j],
+        decreases prefix.len() - i,
+    {
+        if program[i] != prefix[i] {
+            assert(program@[i as int] != prefix@[i as int]);
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// An absent target is admissible. An existing target must be the declared type
 /// and must not be a symlink, including a link whose referent has that type.
 pub fn admitted_target(link: bool, present: bool, expected: bool) -> (allowed: bool)
@@ -65,7 +88,7 @@ pub use native::{Failure, run, run_action};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{Recipe, Step, admitted_target, recipe, steps};
+    use super::{Recipe, Step, admitted_target, recipe, registered_prefix, steps};
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
     use std::{
@@ -237,9 +260,83 @@ mod native {
         Ok(())
     }
 
-    fn json(path: &Path) -> Result<serde_json::Value> {
-        serde_json::from_reader(fs::File::open(path)?).map_err(|e| e.to_string().into())
+    /// Keep object values in wire order, as well as entries in canonical arrays.
+    #[serde_with::serde_as]
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RegisteredTools {
+        Array(Vec<serde_json::Value>),
+        Object(#[serde_as(as = "serde_with::Map<_, _>")] Vec<(String, serde_json::Value)>),
+        Other(serde_json::Value),
     }
+
+    #[derive(Deserialize)]
+    struct HostRegistry {
+        #[serde(default)]
+        tools: Option<RegisteredTools>,
+    }
+
+    fn json_kind(value: &serde_json::Value) -> &'static str {
+        use serde_json::Value::*;
+        match value {
+            Null => "null",
+            Bool(_) => "boolean",
+            Number(_) => "number",
+            String(_) => "string",
+            Array(_) => "array",
+            Object(_) => "object",
+        }
+    }
+
+    fn registered_programs(source: &str, selected: &str) -> Result<Vec<String>> {
+        use serde_json::Value;
+        let registry: HostRegistry = serde_json::from_str(source).map_err(|e| e.to_string())?;
+        // The public entry's registry diagnostics report the line where the JSON value ends.
+        let error = |reason: String| Failure {
+            status: 5,
+            message: Some(format!(
+                "jq: error (at ./{selected}:{}): {reason}",
+                source.trim_end().lines().count()
+            )),
+        };
+        let entries = match registry
+            .tools
+            .unwrap_or(RegisteredTools::Other(Value::Null))
+        {
+            RegisteredTools::Array(values) => values,
+            RegisteredTools::Object(fields) => fields.into_iter().map(|(_, v)| v).collect(),
+            RegisteredTools::Other(value) => {
+                return Err(error(format!(
+                    "Cannot iterate over {} ({value})",
+                    json_kind(&value)
+                )));
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            if !entry.is_object() && !entry.is_null() {
+                return Err(error(format!(
+                    "Cannot index {} with string \"program\"",
+                    json_kind(&entry)
+                )));
+            }
+            let program = entry["program"]
+                .as_str()
+                .ok_or_else(|| error("startswith() requires string inputs".into()))?;
+            const BIN_PREFIX: &str = ".chrono-harness/bin/";
+            if registered_prefix(program.as_bytes(), BIN_PREFIX.as_bytes()) {
+                names.push(program[BIN_PREFIX.len()..].to_owned());
+            }
+        }
+        if names.is_empty() {
+            return Err(Failure {
+                status: 4,
+                message: None,
+            });
+        }
+        Ok(names)
+    }
+
     fn programs(root: &Path, platform: &str) -> Result<Vec<String>> {
         let registry = ".chrono-harness/config.json";
         let config_path = root.join(registry);
@@ -250,7 +347,9 @@ mod native {
         {
             return fail(format!("Expected a regular host config: {registry}"));
         }
-        let selector = json(&config_path)?;
+        let source = fs::read_to_string(&config_path)?;
+        let selector: serde_json::Value =
+            serde_json::from_str(&source).map_err(|e| e.to_string())?;
         let selected = match selector["schema"].as_str() {
             Some("chrono-git-configs/v1") => selector["platforms"][platform]
                 .as_str()
@@ -287,23 +386,12 @@ mod native {
         if !root.join(selected).is_file() {
             return fail(format!("Expected a regular host config: {selected}"));
         }
-        let config = if selected == registry {
-            selector
+        let contents = if selected == registry {
+            source
         } else {
-            json(&root.join(selected))?
+            fs::read_to_string(root.join(selected))?
         };
-        let tools = config["tools"]
-            .as_array()
-            .ok_or_else(|| Failure::from("missing registered tools".to_owned()))?;
-        Ok(tools
-            .iter()
-            .filter_map(|tool| {
-                tool["program"]
-                    .as_str()?
-                    .strip_prefix(".chrono-harness/bin/")
-                    .map(str::to_owned)
-            })
-            .collect())
+        registered_programs(&contents, selected)
     }
 
     fn checked(command: &mut Command, capture: bool) -> Result<Vec<u8>> {

@@ -50,6 +50,42 @@ mod runtime {
             .replace("@HASH_TOOLS@", domain["hash_tools"].as_str().unwrap())
             .replace("@SELECTION@", domain["selection"].as_str().unwrap())
             .replace("@INTEGRITY@", domain["integrity"].as_str().unwrap());
+        let (script, native) = if let Some((_, raw)) =
+            script.split_once("    prepare_installer\n    case \"$platform\" in\n")
+        {
+            let platforms = raw
+                .strip_prefix("        ")
+                .and_then(|v| v.split_once(")\n"))
+                .ok_or("unknown native launcher selection")?
+                .0;
+            let keys: Vec<_> = platforms
+                .split('|')
+                .map(unquote)
+                .collect::<Result<_, _>>()?;
+            if keys.is_empty()
+                || keys.iter().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "macos-aarch64" | "macos-x86_64" | "linux-aarch64" | "linux-x86_64"
+                    )
+                })
+            {
+                return Err("unknown native launcher platform".into());
+            }
+            let dispatch = domain["native_dispatch"]
+                .as_str()
+                .unwrap()
+                .replace("PLATFORMS", platforms);
+            if !script.contains(&dispatch) {
+                return Err("unknown native launcher handoff".into());
+            }
+            (
+                script.replacen(&dispatch, "", 1),
+                keys.contains(&chrono_distribution::platform()),
+            )
+        } else {
+            (script.to_owned(), false)
+        };
         let (prefix, rest) = template.split_once("@DECLARATIONS@").unwrap();
         let (middle, rest) = rest.split_once("@ARGUMENTS@").unwrap();
         let (platforms, suffix) = rest.split_once("@INSTALLERS@").unwrap();
@@ -176,6 +212,7 @@ mod runtime {
                 return Err("duplicate launcher platform".into());
             }
         }
+        declarations.insert("native".to_owned(), native.to_string());
         Ok((declarations, installers))
     }
     fn verify(path: &Path, digest: &str, size: u64) -> Result<(), String> {
@@ -368,6 +405,22 @@ mod runtime {
         verify(&program, digest, *size)?;
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
+        if adopt && profile["native"] == "true" {
+            let mut args = vec![
+                "launch-release-v1".into(),
+                root.to_str().unwrap().into(),
+                temporary.path().to_str().unwrap().into(),
+                profile["source_kind"].clone(),
+                profile["source_location"].clone(),
+                profile["curl"].clone(),
+                profile["manifest_sha256"].clone(),
+                profile["manifest_size"].clone(),
+                replace.to_string(),
+                profile["default_tools"].clone(),
+            ];
+            args.extend(tools);
+            return installer(&program, &args);
+        }
         if adopt {
             let manifest = temporary.path().join("release.json");
             if let Some(code) = fetch(&profile, "release.json", &manifest)? {
