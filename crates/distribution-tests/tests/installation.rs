@@ -1765,3 +1765,92 @@ fn mise_registry_rejects_invalid_config_selectors_before_starting_the_installer(
     assert!(!stage.path().join("calls").exists());
     assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn action_install_checks_companions_in_recipe_order_before_exposing_the_executable() {
+    let stage = tempdir().unwrap();
+    let curl = stage.path().join("curl");
+    symlink(env!("CARGO_BIN_EXE_distribution-transport-fixture"), &curl).unwrap();
+    let log = stage.path().join("curl.log");
+    let pin = stage.path().join("mise.toml");
+    let outputs = stage.path().join("outputs");
+    let paths = stage.path().join("paths");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-component-action", "z-main"])
+        .arg(&pin)
+        .env("RUNNER_OS", "Linux")
+        .env("RUNNER_ARCH", "ARM64")
+        .env("RUNNER_TEMP", stage.path())
+        .env("ADD_TO_PATH", "true")
+        .env("GITHUB_PATH", &paths)
+        .env("GITHUB_OUTPUT", &outputs)
+        .env("PATH", stage.path())
+        .env("CHRONO_ACTION_CURL_LOG", &log);
+    let rows=[("z-main","linux-arm64"),("a-helper","linux-arm64")].map(|(name,platform)| {
+        let digest=hex::encode(Sha256::digest(name.as_bytes()));
+        format!("[tools.\"http:{name}\"]\nbin=\"{name}\"\n[tools.\"http:{name}\".platforms]\n{platform}={{url=\"https://example.invalid/{name}\",checksum=\"sha256:{digest}\"}}\n")
+    });
+    fs::write(
+        &pin,
+        rows[0].clone() + &rows[1].replace("linux-arm64", "macos-arm64"),
+    )
+    .unwrap();
+    let missing = cmd.output().unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        String::from_utf8(missing.stderr)
+            .unwrap()
+            .contains("a-helper has no fixed release asset for linux-arm64")
+    );
+    assert!(!log.exists() && !paths.exists() && !outputs.exists());
+    let valid = rows.concat();
+    fs::write(&pin, &valid).unwrap();
+    cmd.env("RUNNER_OS", "Windows");
+    let unsupported = cmd.output().unwrap();
+    assert_eq!(unsupported.status.code(), Some(2));
+    assert!(!log.exists());
+    cmd.env("RUNNER_OS", "Linux")
+        .env("CHRONO_ACTION_CURL_FAILURE", "22");
+    assert_eq!(cmd.output().unwrap().status.code(), Some(22));
+    assert!(!paths.exists() && !outputs.exists());
+    cmd.env_remove("CHRONO_ACTION_CURL_FAILURE");
+    fs::write(&log, "").unwrap();
+    fs::write(
+        &pin,
+        valid.replace(&hex::encode(Sha256::digest(b"a-helper")), &"0".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(cmd.output().unwrap().status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "z-main\na-helper\n");
+    assert!(!paths.exists() && !outputs.exists());
+    fs::write(&pin, valid).unwrap();
+    fs::write(&outputs, "existing=yes\n").unwrap();
+    let result = cmd.output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stdout.is_empty());
+    let dir = fs::read_to_string(&paths).unwrap();
+    let dir = Path::new(dir.trim_end());
+    assert_eq!(fs::read(dir.join("z-main")).unwrap(), b"z-main");
+    assert_eq!(fs::read(dir.join("a-helper")).unwrap(), b"a-helper");
+    assert_eq!(
+        fs::metadata(dir.join("a-helper"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert_eq!(
+        fs::read_to_string(outputs).unwrap(),
+        format!(
+            "existing=yes\nexecutable={}/z-main\npin={}\n",
+            dir.display(),
+            pin.display()
+        )
+    );
+}

@@ -27,6 +27,45 @@ use std::{
 #[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(log) = env::var_os("CHRONO_ACTION_CURL_LOG") {
+        assert_eq!(
+            &args[..7],
+            [
+                "--disable",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--header",
+                "Cache-Control: no-cache"
+            ]
+        );
+        assert_eq!(args[8], "--output");
+        let output = Path::new(&args[9]);
+        let name = output.file_name().unwrap().to_str().unwrap();
+        let run_dir = output
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(
+            args[7],
+            format!("https://example.invalid/{name}?request={run_dir}")
+        );
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        writeln!(log, "{name}").unwrap();
+        if let Ok(status) = env::var("CHRONO_ACTION_CURL_FAILURE") {
+            process::exit(status.parse().unwrap());
+        }
+        fs::write(output, name.as_bytes()).unwrap();
+        return;
+    }
     if let Some(directory) = env::var_os("CHRONO_MISE_FIXTURE") {
         let name = env::args_os().next().unwrap();
         let name = Path::new(&name).file_name().unwrap().to_str().unwrap();

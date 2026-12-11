@@ -6,6 +6,30 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+#[derive(Clone,Copy,Debug)]
+pub enum ActionPlatform { LinuxX64, LinuxArm64, MacArm64, Unsupported }
+
+pub fn action_platform(os: &str, arch: &str) -> (selected: ActionPlatform)
+    ensures selected == if os@ == "Linux"@ && arch@ == "X64"@ { ActionPlatform::LinuxX64 }
+        else if os@ == "Linux"@ && arch@ == "ARM64"@ { ActionPlatform::LinuxArm64 }
+        else if os@ == "macOS"@ && arch@ == "ARM64"@ { ActionPlatform::MacArm64 }
+        else { ActionPlatform::Unsupported },
+{
+    #[cfg(verus_keep_ghost)]
+    use super::same_text;
+    #[cfg(not(verus_keep_ghost))]
+    use crate::asset_identity::same_text;
+    proof {reveal_strlit("Linux");reveal_strlit("macOS");reveal_strlit("X64");reveal_strlit("ARM64");}
+    if same_text(os,"Linux") && same_text(arch,"X64") {ActionPlatform::LinuxX64}
+    else if same_text(os,"Linux") && same_text(arch,"ARM64") {ActionPlatform::LinuxArm64}
+    else if same_text(os,"macOS") && same_text(arch,"ARM64") {ActionPlatform::MacArm64}
+    else {ActionPlatform::Unsupported}
+}
+
+pub fn action_output(selected_executable: bool, add_to_path: bool) -> (writes: (bool,bool))
+    ensures writes.0 == (selected_executable && add_to_path), writes.1 == selected_executable,
+{ (selected_executable && add_to_path,selected_executable) }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step { Resolve, Install, Verify, PublishSelection, BindPrograms }
 
@@ -60,7 +84,7 @@ pub fn admitted_target(link: bool, present: bool, expected: bool) -> (allowed: b
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use native::{Failure, run};
+pub use native::{Failure, run, run_action};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
@@ -733,6 +757,148 @@ mod native {
             }?;
             Ok(true)
         }
+    }
+
+    #[derive(Deserialize)]
+    struct ActionTool {
+        bin: String,
+        platforms: BTreeMap<String, ActionAsset>,
+    }
+    #[derive(Deserialize)]
+    struct ActionAsset {
+        url: String,
+        checksum: String,
+    }
+
+    /// Keep the declared installation order, including a primary tool followed by its companion.
+    #[derive(Deserialize)]
+    struct ActionPin {
+        #[serde(deserialize_with = "ordered_action_tools")]
+        tools: Vec<ActionTool>,
+    }
+    fn ordered_action_tools<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Vec<ActionTool>, D::Error> {
+        struct Tools;
+        impl<'de> serde::de::Visitor<'de> for Tools {
+            type Value = Vec<ActionTool>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an ordered table of component tools")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut tools = Vec::new();
+                while let Some((_, row)) = map.next_entry::<String, ActionTool>()? {
+                    tools.push(row);
+                }
+                Ok(tools)
+            }
+        }
+        deserializer.deserialize_map(Tools)
+    }
+
+    pub fn run_action(args: &[String]) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let [program, pin] = args else {
+            return fail("expected install-component-action PROGRAM RECIPE");
+        };
+        let read = |key: &str| env::var(key).map_err(|_| Failure::from(format!("missing {key}")));
+        let os = read("RUNNER_OS")?;
+        let arch = read("RUNNER_ARCH")?;
+        use super::ActionPlatform;
+        let platform = match super::action_platform(&os, &arch) {
+            ActionPlatform::LinuxX64 => "linux-x64",
+            ActionPlatform::LinuxArm64 => "linux-arm64",
+            ActionPlatform::MacArm64 => "macos-arm64",
+            ActionPlatform::Unsupported => {
+                return Err(Failure {
+                    status: 2,
+                    message: Some(format!("Unsupported platform {os}/{arch}")),
+                });
+            }
+        };
+        let recipe: ActionPin =
+            toml::from_str(&fs::read_to_string(pin)?).map_err(|e| e.to_string())?;
+        let mut selected = Vec::new();
+        for row in recipe.tools {
+            if !asset_identity::valid_name(row.bin.as_bytes()) {
+                return fail(format!("invalid release name: {:?}", row.bin));
+            }
+            let asset = row
+                .platforms
+                .into_iter()
+                .find(|(name, _)| name == platform)
+                .map(|(_, value)| value)
+                .ok_or_else(|| format!("{} has no fixed release asset for {platform}", row.bin))?;
+            selected.push((row.bin, asset));
+        }
+        // The job consumes installed executables after this process exits. Failures after
+        // directory creation leave the same partial files available to runner diagnostics.
+        let directory = tempfile::Builder::new()
+            .prefix("chrono-component.")
+            .rand_bytes(8)
+            .tempdir_in(read("RUNNER_TEMP")?)?
+            .keep();
+        let nonce = directory
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| "invalid installation directory".to_owned())?;
+        for (name, asset) in selected {
+            let executable = directory.join(name);
+            checked(
+                Command::new("curl")
+                    .args([
+                        "--disable",
+                        "--fail",
+                        "--silent",
+                        "--show-error",
+                        "--location",
+                        "--header",
+                        "Cache-Control: no-cache",
+                    ])
+                    .arg(format!("{}?request={nonce}", asset.url))
+                    .arg("--output")
+                    .arg(&executable),
+                false,
+            )?;
+            let (actual, _) = crate::native::file_identity(&executable)?;
+            if asset.checksum != format!("sha256:{actual}") {
+                return Err(Failure {
+                    status: 1,
+                    message: None,
+                });
+            }
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
+        }
+        let executable = directory.join(program);
+        let usable = asset_identity::valid_name(program.as_bytes())
+            && fs::metadata(&executable)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        let (add_path, output) = super::action_output(usable, read("ADD_TO_PATH")? == "true");
+        if !output {
+            return Err(Failure {
+                status: 1,
+                message: None,
+            });
+        }
+        let append = |key: &str| -> Result<fs::File> {
+            Ok(fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(read(key)?)?)
+        };
+        if add_path {
+            writeln!(append("GITHUB_PATH")?, "{}", directory.display())?;
+        }
+        writeln!(
+            append("GITHUB_OUTPUT")?,
+            "executable={}\npin={}",
+            executable.display(),
+            pin
+        )?;
+        Ok(())
     }
 
     pub fn run(args: &[String]) -> Result<()> {
