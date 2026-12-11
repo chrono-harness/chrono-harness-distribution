@@ -1684,6 +1684,17 @@ fn mise_registry_rejects_invalid_config_selectors_before_starting_the_installer(
         "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
         "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args(["install-mise", "--host-root"])
+            .arg(&root)
+            .args(["--request", ".chrono-harness/request.json"])
+            .env_remove("CHRONO_TOOL_CHANNEL")
+            .env("PATH", stage.path())
+            .env("CHRONO_MISE_FIXTURE", stage.path())
+            .output()
+            .unwrap()
+    };
     let registry = harness.join("config.json");
     symlink(stage.path(), harness.join("linked")).unwrap();
     for (selected, status) in [
@@ -1697,15 +1708,7 @@ fn mise_registry_rejects_invalid_config_selectors_before_starting_the_installer(
             &registry,
             &json!({"schema":"chrono-git-configs/v1","platforms":{(platform):selected}}),
         );
-        let output = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
-            .args(["install-mise", "--host-root"])
-            .arg(&root)
-            .args(["--request", ".chrono-harness/request.json"])
-            .env_remove("CHRONO_TOOL_CHANNEL")
-            .env("PATH", stage.path())
-            .env("CHRONO_MISE_FIXTURE", stage.path())
-            .output()
-            .unwrap();
+        let output = run();
         assert_eq!(output.status.code(), Some(status), "{selected}: {output:?}");
         if selected == json!(".chrono-harness/linked/foreign.json") {
             assert_eq!(
@@ -1716,4 +1719,51 @@ fn mise_registry_rejects_invalid_config_selectors_before_starting_the_installer(
         assert!(!stage.path().join("calls").exists());
         assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
     }
+    for (tools, reason) in [
+        (Value::Null, "Cannot iterate over null (null)"),
+        (json!([]), ""),
+        (json!([{"program":"mise"}]), ""),
+        (json!({"system":{"program":"mise"}}), ""),
+        (
+            json!([{"program":".chrono-harness/bin/tool"},{"program":null}]),
+            "startswith() requires string inputs",
+        ),
+        (
+            json!([{"program":3}]),
+            "startswith() requires string inputs",
+        ),
+        (
+            json!(["invalid"]),
+            "Cannot index string with string \"program\"",
+        ),
+    ] {
+        save(&registry, &json!({"tools":tools}));
+        let output = run();
+        let expected_status = if reason.is_empty() { 4 } else { 5 };
+        let lines = fs::read_to_string(&registry).unwrap().lines().count();
+        let stderr = if reason.is_empty() {
+            String::new()
+        } else {
+            format!("jq: error (at ./.chrono-harness/config.json:{lines}): {reason}\n")
+        };
+        assert_eq!(
+            output.status.code(),
+            Some(expected_status),
+            "{tools}: {output:?}"
+        );
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, stderr.as_bytes());
+        assert!(!stage.path().join("calls").exists());
+        assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    }
+    // Object order is the input order, including when the second key sorts first.
+    fs::write(&registry, r#"{"tools":{"z":{"program":3},"a":"wrong"}}"#).unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(5));
+    assert_eq!(
+        output.stderr,
+        b"jq: error (at ./.chrono-harness/config.json:1): startswith() requires string inputs\n"
+    );
+    assert!(!stage.path().join("calls").exists());
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
 }
