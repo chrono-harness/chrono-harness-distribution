@@ -25,6 +25,15 @@ pub fn recipe(disabled: bool, pinned: bool, fixed: bool, overridden: bool) -> (r
     if disabled { Recipe::Disabled } else if pinned { Recipe::Pinned }
     else if fixed && !overridden { Recipe::FixedCi } else { Recipe::Resolve }
 }
+
+/// An absent target is admissible. An existing target must be the declared type
+/// and must not be a symlink, including a link whose referent has that type.
+pub fn admitted_target(link: bool, present: bool, expected: bool) -> (allowed: bool)
+    ensures allowed == (!link && (!present || expected)),
+{
+    !link && (!present || expected)
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -32,7 +41,7 @@ pub use native::{Failure, run};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{Recipe, Step, recipe, steps};
+    use super::{Recipe, Step, admitted_target, recipe, steps};
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
     use std::{
@@ -131,51 +140,71 @@ mod native {
         }
     }
 
-    fn regular(path: &Path) -> Result<()> {
-        match fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() => Ok(()),
-            Ok(_) => fail(format!(
-                "Expected a regular installation selection: {}",
-                path.display()
-            )),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+    fn validate_path(path: &Path, want_directory: bool) -> Result<()> {
+        let (link, present, expected) = match fs::symlink_metadata(path) {
+            Ok(metadata) => (
+                metadata.file_type().is_symlink(),
+                true,
+                if want_directory {
+                    metadata.is_dir()
+                } else {
+                    metadata.is_file()
+                },
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (false, false, false),
+            Err(error) => return Err(error.into()),
+        };
+        if admitted_target(link, present, expected) {
+            return Ok(());
         }
-    }
-    fn directory(path: &Path) -> Result<()> {
-        match fs::symlink_metadata(path) {
-            Ok(m) if m.is_dir() => Ok(()),
-            Ok(_) => fail(format!(
-                "Expected an installation state directory: {}",
-                path.display()
-            )),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        let role = if want_directory {
+            "an installation state directory"
+        } else {
+            "a regular installation selection"
+        };
+        fail(format!("Expected {role}: {}", path.display()))
     }
     fn validate_target(root: &Path, mode: Selection) -> Result<()> {
         let legacy = root.join(".config/mise/conf.d/zz-chrono-harness-resolved.toml");
         if mode == Selection::MiseOverlay {
-            return regular(&legacy);
+            return validate_path(&legacy, false);
         }
         let config = root.join(".chrono-harness");
         let state = config.join("state");
         let selection = state.join("tool-selection");
         for path in [&config, &state, &selection] {
-            directory(path)?;
+            validate_path(path, true)?;
         }
-        regular(&legacy)?;
-        regular(&selection.join("versions.toml"))?;
+        validate_path(&legacy, false)?;
+        validate_path(&selection.join("versions.toml"), false)?;
         match fs::read_dir(&selection) {
             Ok(entries) => {
+                // POSIX startup visited *, .[!.]* and ..?* in that order.
+                use std::os::unix::ffi::OsStrExt;
+                let mut first = None;
                 for entry in entries {
-                    let entry = entry?;
-                    if entry.file_name() != "versions.toml" {
-                        return fail(format!(
-                            "Unexpected installation data entry: {}",
-                            entry.path().display()
-                        ));
+                    let name = entry?.file_name();
+                    if name == "versions.toml" {
+                        continue;
                     }
+                    let bytes = name.as_bytes();
+                    let group = if bytes.starts_with(b"..") {
+                        2
+                    } else if bytes.starts_with(b".") {
+                        1
+                    } else {
+                        0
+                    };
+                    let item = (group, name);
+                    if first.as_ref().is_none_or(|old| &item < old) {
+                        first = Some(item);
+                    }
+                }
+                if let Some((_, name)) = first {
+                    return fail(format!(
+                        "Unexpected installation data entry: {}",
+                        selection.join(name).display()
+                    ));
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),

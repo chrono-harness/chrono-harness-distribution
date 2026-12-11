@@ -1423,3 +1423,79 @@ fn mise_install_verifies_the_actual_file_before_replacing_the_old_selection() {
     assert!(!receipt.exists());
     assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
 }
+
+#[cfg(test)]
+#[test]
+fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_rejection() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join("host");
+    let config = root.join(".config/mise/conf.d");
+    let state = root.join(".chrono-harness");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let payload = stage.path().join("fixture");
+    fs::write(&payload, b"verified").unwrap();
+    let digest = hex::encode(Sha256::digest(b"verified"));
+    let other = "0".repeat(64);
+    let (linux, mac) = if cfg!(target_os = "macos") {
+        (&other, &digest)
+    } else {
+        (&digest, &other)
+    };
+    let fixed = stage.path().join("fixed tools.toml");
+    fs::write(&fixed,format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{linux}\"}}\nmacos-arm64={{checksum=\"sha256:{mac}\"}}\n")).unwrap();
+    let legacy = config.join("zz-chrono-harness-resolved.toml");
+    fs::write(&legacy, b"old projection").unwrap();
+    save(
+        &state.join("config.json"),
+        &json!({"tools":[{"program":".chrono-harness/bin/fixture"}]}),
+    );
+    save(
+        &state.join("request.json"),
+        &json!({"tools":[{"command":"fixture","repository":"example/fixture","selector":"preview"}],
+        "selection":"receipt","bind_registered":true,"resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
+    );
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        stage.path().join("mise"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-mise", "--host-root"])
+        .arg(&root)
+        .args(["--request", ".chrono-harness/request.json"])
+        .env_remove("CHRONO_TOOL_CHANNEL")
+        .env("CHRONO_CI_FIXED_PINS", &fixed)
+        .env("PATH", stage.path())
+        .env("CHRONO_MISE_FIXTURE", stage.path());
+    let result = cmd.output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let receipt = state.join("state/tool-selection/versions.toml");
+    let expected = format!("fixture = [\"1.2.3\", \"sha256:{linux}\", \"sha256:{mac}\"]\n");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+    assert_eq!(fs::read_link(state.join("bin/fixture")).unwrap(), payload);
+    assert!(!legacy.exists());
+    let extra = receipt.with_file_name("z");
+    fs::write(&extra, b"host-owned").unwrap();
+    fs::write(receipt.with_file_name(".a"), b"another extra").unwrap();
+    let result = cmd.output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        result.stderr,
+        format!(
+            "Unexpected installation data entry: {}\n",
+            extra.canonicalize().unwrap().display()
+        )
+        .as_bytes()
+    );
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+    let calls = stage.path().join("calls");
+    let before = fs::read(&calls).unwrap();
+    let result = cmd
+        .env("CHRONO_TOOL_CHANNEL", "v1.2.3\nbad")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(result.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
+    assert_eq!(fs::read(&calls).unwrap(), before);
+}
