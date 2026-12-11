@@ -302,6 +302,11 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 env::var("FIXTURE_DISABLED").unwrap_or_else(|_| "[]".into())
             );
         }
+        ("jq", ["-c", "input_line_number, .tools", path]) => {
+            let source = fs::read_to_string(path).unwrap();
+            let data: serde_json::Value = serde_json::from_str(&source).unwrap();
+            println!("{}\n{}", source.trim_end().lines().count(), data["tools"]);
+        }
         ("mise", ["config", "get", "--file", source, field]) => {
             if env::var_os("FIXTURE_CONFIG_ERROR").is_some() {
                 eprintln!("config read failed");

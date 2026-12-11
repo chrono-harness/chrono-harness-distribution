@@ -2101,7 +2101,7 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::write(config.join("chrono-harness.toml"), format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{hash}\"}}\nmacos-arm64={{checksum=\"sha256:{hash}\"}}\n")).unwrap();
     save(
         &harness.join("request.json"),
-        &json!({"selection":"host-receipt","mise_settings_line":103,"bind_registered":true,
+        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"bind_registered":true,
         "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
         "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
@@ -2165,6 +2165,22 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(failed.stderr, b"fixture install failed\n");
     assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
     assert!(!harness.join("bin").exists());
+    let missing_jq = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
+    assert_eq!(missing_jq.status.code(), Some(127));
+    assert!(missing_jq.stdout.is_empty());
+    let expected = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 263: jq: command not found\n"
+    } else {
+        "custom/install.sh: 263: jq: not found\n"
+    };
+    assert_eq!(missing_jq.stderr, expected.as_bytes());
+    assert!(harness.join("bin").is_dir());
+    assert!(!receipt.exists());
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        stage.path().join("jq"),
+    )
+    .unwrap();
     let invalid = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
     assert_eq!(invalid.status.code(), Some(5), "{invalid:?}");
     assert_eq!(

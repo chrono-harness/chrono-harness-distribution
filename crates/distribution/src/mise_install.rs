@@ -197,6 +197,7 @@ mod native {
     #[serde(deny_unknown_fields)]
     struct Plan {
         mise_settings_line: Option<u64>,
+        registry_line: Option<u64>,
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
@@ -357,20 +358,25 @@ mod native {
     }
 
     fn registered_programs(source: &str, selected: &str) -> Result<Vec<String>> {
-        use serde_json::Value;
         let registry: HostRegistry = serde_json::from_str(source).map_err(|e| e.to_string())?;
-        // The public entry's registry diagnostics report the line where the JSON value ends.
+        require_registered(registered_tools(
+            registry.tools,
+            selected,
+            source.trim_end().lines().count(),
+        )?)
+    }
+
+    fn registered_tools(
+        tools: Option<RegisteredTools>,
+        selected: &str,
+        line: usize,
+    ) -> Result<Vec<String>> {
+        use serde_json::Value;
         let error = |reason: String| Failure {
             status: 5,
-            message: Some(format!(
-                "jq: error (at {selected}:{}): {reason}",
-                source.trim_end().lines().count()
-            )),
+            message: Some(format!("jq: error (at {selected}:{line}): {reason}")),
         };
-        let entries = match registry
-            .tools
-            .unwrap_or(RegisteredTools::Other(Value::Null))
-        {
+        let entries = match tools.unwrap_or(RegisteredTools::Other(Value::Null)) {
             RegisteredTools::Array(values) => values,
             RegisteredTools::Object(fields) => fields.into_iter().map(|(_, v)| v).collect(),
             RegisteredTools::Other(value) => {
@@ -396,6 +402,10 @@ mod native {
                 names.push(program[BIN_PREFIX.len()..].to_owned());
             }
         }
+        Ok(names)
+    }
+
+    fn require_registered(names: Vec<String>) -> Result<Vec<String>> {
         if names.is_empty() {
             return Err(Failure {
                 status: 4,
@@ -539,7 +549,15 @@ mod native {
             if self.plan.selection != Selection::HostReceipt {
                 return checked(self.mise().args(args), true);
             }
-            let output = Command::new("mise")
+            self.host_command("mise", &args, self.plan.mise_settings_line)
+        }
+        fn host_command(
+            &self,
+            name: &str,
+            args: &[&str],
+            source_line: Option<u64>,
+        ) -> Result<Vec<u8>> {
+            let output = Command::new(name)
                 .args(args)
                 .current_dir(&self.root)
                 .stdin(Stdio::inherit())
@@ -554,11 +572,11 @@ mod native {
                         return Err(error.into());
                     }
                     let macos = cfg!(target_os = "macos");
-                    let mut program = PathBuf::from("mise");
+                    let mut program = PathBuf::from(name);
                     if macos && denied {
                         if let Some(path) = env::var_os("PATH").and_then(|path| {
                             env::split_paths(&path)
-                                .map(|dir| dir.join("mise"))
+                                .map(|dir| dir.join(name))
                                 .find(|candidate| self.root.join(candidate).exists())
                         }) {
                             program = path;
@@ -570,10 +588,9 @@ mod native {
                         (false, _) => "Permission denied",
                     };
                     let mut message = format!("{}: {reason}", program.display());
-                    if let (Some(entry), Some(line)) = (
-                        env::var_os("CHRONO_PUBLIC_SH_ENTRY"),
-                        self.plan.mise_settings_line,
-                    ) {
+                    if let (Some(entry), Some(line)) =
+                        (env::var_os("CHRONO_PUBLIC_SH_ENTRY"), source_line)
+                    {
                         let entry = Path::new(&entry).display();
                         message = if macos {
                             format!("{entry}: line {line}: {message}")
@@ -932,32 +949,25 @@ mod native {
                 true,
             ) {
                 let name = ".chrono-harness/config.json";
-                let raw = fs::read_to_string(self.root.join(name));
-                host_programs = match raw {
-                    Ok(source) if serde_json::from_str::<HostRegistry>(&source).is_ok() => {
-                        registered_programs(&source, name)?
-                    }
-                    _ => {
-                        // jq supplies its native diagnostics for unreadable or malformed JSON and accepts JSON streams.
-                        let bytes = checked(
-                            Command::new("jq").current_dir(&self.root).args([
-                                "-er",
-                                ".tools[].program | select(startswith(\".chrono-harness/bin/\"))",
-                                name,
-                            ]),
-                            true,
-                        )?;
-                        String::from_utf8_lossy(&bytes)
-                            .trim_end_matches('\n')
-                            .split('\n')
-                            .map(|p| {
-                                p.strip_prefix(".chrono-harness/bin/")
-                                    .unwrap_or(p)
-                                    .to_owned()
-                            })
-                            .collect()
-                    }
-                };
+                // jq supplies the platform's JSON decoding, input line numbers and file diagnostics.
+                // Rust selects the registered commands before the first binding is created.
+                let raw = self.host_command(
+                    "jq",
+                    &["-c", "input_line_number, .tools", name],
+                    self.plan.registry_line,
+                )?;
+                let raw = std::str::from_utf8(&raw).map_err(|e| e.to_string())?;
+                let mut lines = raw.lines();
+                let mut names = Vec::new();
+                while let Some(number) = lines.next() {
+                    let line = number.parse::<usize>().map_err(|e| e.to_string())?;
+                    let tools = lines
+                        .next()
+                        .ok_or_else(|| "missing jq tool data".to_owned())?;
+                    let tools = serde_json::from_str(tools).map_err(|e| e.to_string())?;
+                    names.extend(registered_tools(tools, name, line)?);
+                }
+                host_programs = require_registered(names)?;
                 &host_programs
             } else {
                 &self.programs
