@@ -43,8 +43,16 @@ mod runtime {
         {
             return Err("unregistered launcher template".into());
         }
+        let legacy = chrono_distribution::asset_identity::legacy_launcher_commands();
+        if domain["legacy_sha256"].as_str()
+            != Some(hex::encode(Sha256::digest(legacy.as_bytes())).as_str())
+        {
+            return Err("unregistered legacy launcher body".into());
+        }
+        let direct = script.contains(domain["steps"]["native"].as_str().unwrap());
         let template = TEMPLATE.replace("@PLATFORMS@", domain["platform_cases"].as_str().unwrap());
         let template = template
+            .replace("@LEGACY_COMMANDS@", if direct { "" } else { legacy })
             .replace("@WORDS@", domain["words"].as_str().unwrap())
             .replace("@NAME_BYTES@", domain["name_bytes"].as_str().unwrap())
             .replace("@HASH_TOOLS@", domain["hash_tools"].as_str().unwrap())
@@ -84,7 +92,7 @@ mod runtime {
                 keys.contains(&chrono_distribution::platform()),
             )
         } else {
-            (script.to_owned(), false)
+            (script.to_owned(), direct)
         };
         let (prefix, rest) = template.split_once("@DECLARATIONS@").unwrap();
         let (middle, rest) = rest.split_once("@ARGUMENTS@").unwrap();
@@ -157,9 +165,13 @@ mod runtime {
         }
         let suffix = suffix.replace(
             "@STEPS@",
-            domain["steps"][&declarations["mode"]]
-                .as_str()
-                .ok_or("unknown launcher mode")?,
+            domain["steps"][if direct {
+                "native"
+            } else {
+                &declarations["mode"]
+            }]
+            .as_str()
+            .ok_or("unknown launcher mode")?,
         );
         let kind = &declarations["source_kind"];
         let suffix = suffix

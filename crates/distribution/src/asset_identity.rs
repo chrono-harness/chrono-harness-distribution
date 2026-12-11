@@ -105,6 +105,27 @@ pub fn launcher_template() -> &'static str {
     include_str!("../../../assets/distribution/bootstrap.sh")
 }
 
+/// Emit this body only where the published legacy invocation must be preserved.
+pub fn legacy_launcher_commands() -> &'static str {
+    r##"adopt_manifest() {
+    fetch release.json "$bootstrap_tmp/release.json"
+    verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
+    set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
+@ADOPT_SOURCE@
+    case "$replace:${tools:+supplied}" in
+@SELECTION@
+    esac
+    # Tool names were restricted to the release name alphabet; disable globbing.
+    set -f
+    for tool in $tools; do set -- "$@" --tool "$tool"; done
+    "$@"
+}
+
+install_tools() {
+    "$installer" install --host-root "$host_root"
+}"##
+}
+
 /// The six accepted uname results map to four release platform keys.
 pub fn launcher_platform(os: &str, arch: &str) -> (platform: Option<&'static str>)
     ensures match platform { Some(p) => Some(p@), None => None::<Seq<char>> } == (
@@ -141,6 +162,20 @@ pub fn native_release_steps() -> (ordered: [LaunchStep; 6])
 }
 
 /// Shell calls stop at their first error. Only the release launcher can adopt a new lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseProtocol { Legacy, Mixed, Native }
+
+/// The producer only records modern declarations observed in the selected platform assets.
+pub fn release_protocol(locked: bool, modern: usize, platforms: usize) -> (mode: ReleaseProtocol)
+    ensures (mode is Legacy) == (locked || modern == 0),
+        (mode is Native) == (!locked && modern > 0 && modern == platforms),
+        (mode is Mixed) == (!locked && modern > 0 && modern != platforms),
+{
+    if locked || modern == 0 { ReleaseProtocol::Legacy }
+    else if modern == platforms { ReleaseProtocol::Native }
+    else { ReleaseProtocol::Mixed }
+}
+
 pub fn launcher_steps(bound_lock: bool) -> (steps: [&'static str; 3])
     ensures if bound_lock {
         steps[0]@ == "verify_lock"@ && steps[1]@ == "prepare_installer"@ && steps[2]@ == "install_tools"@

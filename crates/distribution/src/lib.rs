@@ -1140,26 +1140,39 @@ mod native {
         --output "$2" --url "${source_location%/}/$1""#,
                 ),
             };
-        let dispatch = if native.is_empty() {
-            String::new()
-        } else {
-            let platforms = native
-                .iter()
-                .map(|p| shell_quote(p))
-                .collect::<Vec<_>>()
-                .join("|");
-            format!(
-                r#"    case "$platform" in
-        {platforms})
-            set -f
-            "$installer" launch-release-v1 "$host_root" "$bootstrap_tmp" "$source_kind" "$source_location" "$curl" "$manifest_sha256" "$manifest_size" "$replace" "$default_tools" $tools
-            return 0 ;;
-    esac
-"#
-            )
+        let protocol = asset_identity::release_protocol(
+            bound_lock.is_some(),
+            native.len(),
+            l.installers.len(),
+        );
+        use asset_identity::ReleaseProtocol;
+        let native_command = r#""$installer" launch-release-v1 "$host_root" "$bootstrap_tmp" "$source_kind" "$source_location" "$curl" "$manifest_sha256" "$manifest_size" "$replace" "$default_tools" $tools"#;
+        let steps = match protocol {
+            ReleaseProtocol::Legacy => steps,
+            ReleaseProtocol::Native => {
+                format!("    prepare_installer\n    set -f\n    {native_command}")
+            }
+            ReleaseProtocol::Mixed => {
+                let platforms = native
+                    .iter()
+                    .map(|p| shell_quote(p))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let dispatch = format!(
+                    "    case \"$platform\" in\n        {platforms})\n            set -f\n            {native_command}\n            return 0 ;;\n    esac\n    adopt_manifest"
+                );
+                steps.replace("    adopt_manifest", &dispatch)
+            }
         };
-        let steps = steps.replace("    adopt_manifest", &(dispatch + "    adopt_manifest"));
         let rendered = asset_identity::launcher_template()
+            .replace(
+                "@LEGACY_COMMANDS@",
+                if protocol == ReleaseProtocol::Native {
+                    ""
+                } else {
+                    asset_identity::legacy_launcher_commands()
+                },
+            )
             .replace("@WORDS@", &launcher_word_cases())
             .replace("@NAME_BYTES@", &alphabet)
             .replace("@HASH_TOOLS@", &hash_tool_cases())
