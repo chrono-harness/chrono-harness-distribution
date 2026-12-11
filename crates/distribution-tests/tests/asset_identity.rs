@@ -58,7 +58,12 @@ fn expect(ok: bool)
 fn action_install_selects_only_the_three_published_runner_platforms() {
     #[cfg(verus_keep_ghost)] use policy::mise_install::{ActionPlatform,action_platform,action_output};
     #[cfg(not(verus_keep_ghost))] use chrono_distribution::mise_install::{ActionPlatform,action_platform,action_output};
-    proof {reveal_strlit("Linux");reveal_strlit("X64");reveal_strlit("ARM64");reveal_strlit("macOS");reveal_strlit("Windows");}
+    proof {reveal_strlit("Linux");reveal_strlit("X64");reveal_strlit("ARM64");reveal_strlit("macOS");reveal_strlit("Windows");
+        assert("Linux"@[0] != "macOS"@[0]);
+        assert("X64"@[0] != "ARM64"@[0]);
+        assert("Windows"@[0] != "Linux"@[0]);
+        assert("Windows"@[0] != "macOS"@[0]);
+    }
     expect(action_platform("Linux","X64") matches ActionPlatform::LinuxX64);
     expect(action_platform("Linux","ARM64") matches ActionPlatform::LinuxArm64);
     expect(action_platform("macOS","ARM64") matches ActionPlatform::MacArm64);
