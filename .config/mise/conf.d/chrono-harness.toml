@@ -69,11 +69,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-instructio
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-instructions/releases/download/v0.1.15/chrono-instructions-macos-aarch64", checksum = "sha256:707e389a3b527a674ea88799969873adf9549127d4e95749c34ae073dc879f4a" }
 
 [tools."http:chrono-judge-ci"]
-version = "0.1.21"
+version = "0.1.24"
 bin = "chrono-judge-ci"
 [tools."http:chrono-judge-ci".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-ci/releases/download/v0.1.21/chrono-judge-ci-linux-x86_64", checksum = "sha256:59a2fca0f1a099a4c825e842072391f691de192e5e86a171c26ad3b1d9793a0a" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-ci/releases/download/v0.1.21/chrono-judge-ci-macos-aarch64", checksum = "sha256:cefb5aed689c75d3052a13489cb3a020f95e6d647827dd2ebe5f128c0fafdd65" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-ci/releases/download/v0.1.24/chrono-judge-ci-linux-x86_64", checksum = "sha256:b01519ef70a0acc95284baea5464ceda840c91850c8ebbf6fa1c84aea4f5a259" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-ci/releases/download/v0.1.24/chrono-judge-ci-macos-aarch64", checksum = "sha256:b140887092c92645752c23ccd7291020d7d6909616ff532808f025f8e80ce912" }
 
 [tools."http:chrono-judge-cost"]
 version = "0.1.8"
@@ -83,11 +83,11 @@ linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-cost
 macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-cost/releases/download/v0.1.8/chrono-judge-cost-macos-aarch64", checksum = "sha256:d3d32451b1241b1fdc2f8ff22f79988f3920e7de0f3918acdf7d0e0770912309" }
 
 [tools."http:chrono-judge-filemap"]
-version = "0.1.15"
+version = "0.1.18"
 bin = "chrono-judge-filemap"
 [tools."http:chrono-judge-filemap".platforms]
-linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-filemap/releases/download/v0.1.15/chrono-judge-filemap-linux-x86_64", checksum = "sha256:f4136fdcd1aa0de971f33806fbc4321ceeb70cdb9edbdb2cd84658f5b964a1cb" }
-macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-filemap/releases/download/v0.1.15/chrono-judge-filemap-macos-aarch64", checksum = "sha256:660d60b14c5108c35ea308dc6ee84e20a4b544f7fd77b7c2946b12cfad4e1245" }
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-filemap/releases/download/v0.1.18/chrono-judge-filemap-linux-x86_64", checksum = "sha256:67bf8e52efd786dec5cb58631a4fd7bc4a9836146ba605ab2dec7ab6eef4094f" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-judge-filemap/releases/download/v0.1.18/chrono-judge-filemap-macos-aarch64", checksum = "sha256:7cadda0278d6feab893718316995d836d6cd716c3c8346fbd95eb79e914b0e12" }
 
 [tools."http:chrono-judge-mixed"]
 version = "0.1.11"
