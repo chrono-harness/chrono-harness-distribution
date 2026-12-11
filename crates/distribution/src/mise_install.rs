@@ -42,6 +42,13 @@ pub fn fixed_component_identity(id: &[u8], oid: &[u8]) -> (accepted: bool)
     component_name(id) && component_hex(oid, 40)
 }
 
+/// Bind a historical dependency to the positive repository IDs in the workflow's registry.
+pub fn locked_component_repository(owner: u64, repo: u64, expected_owner: u64, expected_repo: u64) -> (ok: bool)
+    ensures ok == (owner > 0 && repo > 0 && owner == expected_owner && repo == expected_repo),
+{
+    owner > 0 && repo > 0 && owner == expected_owner && repo == expected_repo
+}
+
 /// Environment files consume each binding as one line with a single variable name.
 pub fn component_environment_bytes(name: &[u8]) -> (accepted: bool)
     ensures accepted == (forall|j: int| 0 <= j < name.len() ==>
@@ -986,6 +993,8 @@ mod native {
     #[serde(deny_unknown_fields)]
     struct ComponentBinding {
         repository: String,
+        owner_id: Option<u64>,
+        repo_id: Option<u64>,
         program: String,
         environment: String,
     }
@@ -1102,13 +1111,81 @@ mod native {
         Ok(plan)
     }
 
+    fn check_component_lock(
+        path: &str,
+        workflow: &str,
+        plan: &[(&ComponentBinding, String)],
+    ) -> Result<()> {
+        use serde_yaml_ng::Value;
+        let lock: Value = serde_yaml_ng::from_slice(&fs::read(path)?)
+            .map_err(|_| "invalid GitHub Actions lock".to_owned())?;
+        if lock["version"].as_str() != Some("v0.0.3") {
+            return fail("unsupported GitHub Actions lock version");
+        }
+        let uses = lock["workflows"][workflow]
+            .as_sequence()
+            .ok_or("missing workflow in GitHub Actions lock".to_owned())?;
+        for (binding, oid) in plan {
+            let key = format!("{}@{oid}", binding.repository);
+            let record = &lock["dependencies"][&key];
+            let registered = uses
+                .iter()
+                .filter(|value| value.as_str() == Some(&key))
+                .count()
+                == 1;
+            let identity = match (
+                record["owner_id"].as_u64(),
+                record["repo_id"].as_u64(),
+                binding.owner_id,
+                binding.repo_id,
+            ) {
+                (Some(owner), Some(repo), Some(expected_owner), Some(expected_repo)) => {
+                    super::locked_component_repository(owner, repo, expected_owner, expected_repo)
+                }
+                _ => false,
+            };
+            if !registered
+                || !identity
+                || record
+                    .get("hostname")
+                    .is_some_and(|name| name.as_str() != Some("github.com"))
+                || record["commit"]
+                    .as_str()
+                    .and_then(|value| value.strip_prefix("sha1-"))
+                    != Some(oid)
+            {
+                return fail(format!(
+                    "component pin disagrees with the GitHub Actions lock: {}",
+                    binding.repository
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn run_fixed_components(args: &[String]) -> Result<()> {
-        let [action_flag, action_path, bindings_flag, bindings_path] = args else {
+        let [
+            action_flag,
+            action_path,
+            bindings_flag,
+            bindings_path,
+            options @ ..,
+        ] = args
+        else {
             return fail("expected install-fixed-components --action PATH --bindings PATH");
         };
         if action_flag != "--action" || bindings_flag != "--bindings" {
             return fail("expected --action PATH --bindings PATH");
         }
+        let lock = match options {
+            [] => None,
+            [lock_flag, lock_path, workflow_flag, workflow]
+                if lock_flag == "--actions-lock" && workflow_flag == "--workflow" =>
+            {
+                Some((lock_path, workflow))
+            }
+            _ => return fail("expected --actions-lock PATH --workflow WORKFLOW"),
+        };
         let bytes = match fs::symlink_metadata(action_path) {
             Ok(meta) if meta.is_file() => fs::read(action_path)?,
             Ok(_) => return fail("expected a regular fixed component action file"),
@@ -1120,6 +1197,9 @@ mod native {
             serde_json::from_slice(&fs::read(bindings_path)?).map_err(|e| e.to_string())?;
         let registry = registered_components(bindings)?;
         let components = fixed_plan(&action, &registry)?;
+        if let Some((path, workflow)) = lock {
+            check_component_lock(path, workflow, &components)?;
+        }
         let platform = action_platform_key()?;
         let recipes = tempfile::Builder::new()
             .prefix("chrono-component-pins.")

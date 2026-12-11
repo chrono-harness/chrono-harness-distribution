@@ -35,3 +35,5 @@ Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise
 历史宿主的固定组件由当前工作流调用 `chrono-distribution install-fixed-components --action ACTION --bindings BINDINGS` 安装。ACTION 是历史宿主的 fixed-components/action.yml。文件缺席时退出 0。BINDINGS 从当前受信工作流修订读取，格式为 `{"components":[{"repository":"chrono-harness/chrono-harness-runner","program":"chrono-harness","environment":"CHRONO_CI_HARNESS_EXECUTABLE"}]}`。调用方负责绑定历史宿主提交的来源。
 
 程序按 Action 的选择顺序从各组织组件的完整提交读取 mise.toml，在 RUNNER_TEMP 留存原配方，核验所选平台每个发行程序的 SHA-256 和权限。所有组件成功后一次追加 GITHUB_ENV，后续步骤即可使用对应的 CHRONO_CI_*_EXECUTABLE。平台取 RUNNER_OS 和 RUNNER_ARCH。支持历史清单中的固定 uses、直接 executable 环境映射和对应的 printf 发布格式。未知声明和校验错误退出 1，平台不受支持退出 2，下载故障保留 curl 的退出码。
+
+宿主已用 GitHub Actions 锁登记组件时，传入 `--actions-lock PATH --workflow WORKFLOW`。BINDINGS 为各仓登记正整数 `owner_id` 和 `repo_id`。安装前逐项核对该工作流原生锁中的完整组件提交和仓库身份。

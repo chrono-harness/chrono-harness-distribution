@@ -1880,11 +1880,15 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
         .arg(&action)
         .arg("--bindings")
         .arg(&bindings);
+    let lock = root.join("actions.lock");
+    cmd.arg("--actions-lock")
+        .arg(&lock)
+        .args(["--workflow", ".github/workflows/check.yml"]);
     assert!(cmd.output().unwrap().status.success());
     assert!(!environment.exists());
     fs::write(&bindings,serde_json::to_vec(&json!({"components":[
-        {"repository":"chrono-harness/first","program":"first","environment":"CHRONO_CI_FIRST_EXECUTABLE"},
-        {"repository":"chrono-harness/second","program":"second","environment":"CHRONO_CI_SECOND_EXECUTABLE"}
+        {"repository":"chrono-harness/first","program":"first","owner_id":101,"repo_id":201,"environment":"CHRONO_CI_FIRST_EXECUTABLE"},
+        {"repository":"chrono-harness/second","program":"second","owner_id":101,"repo_id":202,"environment":"CHRONO_CI_SECOND_EXECUTABLE"}
     ]})).unwrap()).unwrap();
     let selection = r#"runs:
   using: composite
@@ -1918,6 +1922,54 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
         );
     }
     fs::write(&action, selection).unwrap();
+    let first = format!("chrono-harness/first@{}", "1".repeat(40));
+    let second = format!("chrono-harness/second@{}", "2".repeat(40));
+    let locked = json!({"version":"v0.0.3","workflows":{".github/workflows/check.yml":[first,second]},
+        "dependencies":{&first:{"commit":format!("sha1-{}","1".repeat(40)),"owner_id":101,"repo_id":201},
+                        &second:{"commit":format!("sha1-{}","2".repeat(40)),"owner_id":101,"repo_id":202}}});
+    for (path, wrong) in [
+        ("/version".to_owned(), json!("unknown")),
+        (
+            "/workflows/.github~1workflows~1check.yml".to_owned(),
+            json!([first]),
+        ),
+        (
+            "/workflows/.github~1workflows~1check.yml".to_owned(),
+            json!([first, first, second]),
+        ),
+        (
+            format!(
+                "/dependencies/chrono-harness~1first@{}/commit",
+                "1".repeat(40)
+            ),
+            json!(format!("sha1-{}", "2".repeat(40))),
+        ),
+        (
+            format!(
+                "/dependencies/chrono-harness~1first@{}/owner_id",
+                "1".repeat(40)
+            ),
+            json!(102),
+        ),
+        (
+            format!(
+                "/dependencies/chrono-harness~1first@{}/repo_id",
+                "1".repeat(40)
+            ),
+            json!(202),
+        ),
+    ] {
+        let mut other = locked.clone();
+        *other.pointer_mut(&path).unwrap() = wrong;
+        fs::write(&lock, serde_json::to_vec(&other).unwrap()).unwrap();
+        assert!(!cmd.output().unwrap().status.success(), "{path}");
+        assert!(!root.join("calls").exists());
+        assert_eq!(
+            fs::read_to_string(&environment).unwrap(),
+            "previous=value\n"
+        );
+    }
+    fs::write(&lock, serde_json::to_vec(&locked).unwrap()).unwrap();
     let recipe = |repo: &str, tools: &[&str]| {
         tools.iter().map(|tool|{
             let digest=hex::encode(Sha256::digest(tool.as_bytes()));
