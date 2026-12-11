@@ -26,6 +26,7 @@ hex = "0.4"
 tempfile = "3"
 rustix = { version = "1", features = ["fs"] }
 toml = "1.2"
+object = { version = "0.41.1", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned"] }
 
 [profile.dev.package.sha2]
 opt-level = 3

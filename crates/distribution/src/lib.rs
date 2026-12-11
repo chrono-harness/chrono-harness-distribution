@@ -808,8 +808,27 @@ mod native {
                 self.origin.clone(),
                 &members,
             )?;
+            use object::{Object, ObjectSection};
+            let mut native = BTreeSet::new();
+            for (platform, installer) in &lock.installers {
+                let image =
+                    fs::File::open(self.stage.join(&installer.file)).map_err(|e| e.to_string())?;
+                let cache = object::read::ReadCache::new(image);
+                let Ok(file) = object::File::parse(&cache) else {
+                    continue;
+                };
+                let section = file
+                    .section_by_name(".chrono_launch")
+                    .or_else(|| file.section_by_name("__chrono_launch"));
+                if section
+                    .and_then(|s| s.data().ok())
+                    .is_some_and(asset_identity::native_release_protocol)
+                {
+                    native.insert(platform.clone());
+                }
+            }
             let path = self.stage.join("install.sh");
-            launcher(&path, &lock, None)?;
+            launcher(&path, &lock, None, &native)?;
             inspect(&path, "install.sh".into())
         }
 
@@ -1040,7 +1059,12 @@ mod native {
     }
 
     /// Generate a launcher from validated declarations; the shell never parses JSON.
-    fn launcher(path: &Path, l: &Lock, bound_lock: Option<&Asset>) -> Result<()> {
+    fn launcher(
+        path: &Path,
+        l: &Lock,
+        bound_lock: Option<&Asset>,
+        native: &BTreeSet<String>,
+    ) -> Result<()> {
         lock(l)?;
         let (kind, location, curl) = match &l.source {
             Source::Directory { path } => (
@@ -1116,6 +1140,25 @@ mod native {
         --output "$2" --url "${source_location%/}/$1""#,
                 ),
             };
+        let dispatch = if native.is_empty() {
+            String::new()
+        } else {
+            let platforms = native
+                .iter()
+                .map(|p| shell_quote(p))
+                .collect::<Vec<_>>()
+                .join("|");
+            format!(
+                r#"    case "$platform" in
+        {platforms})
+            set -f
+            "$installer" launch-release-v1 "$host_root" "$bootstrap_tmp" "$source_kind" "$source_location" "$curl" "$manifest_sha256" "$manifest_size" "$replace" "$default_tools" $tools
+            return 0 ;;
+    esac
+"#
+            )
+        };
+        let steps = steps.replace("    adopt_manifest", &(dispatch + "    adopt_manifest"));
         let rendered = asset_identity::launcher_template()
             .replace("@WORDS@", &launcher_word_cases())
             .replace("@NAME_BYTES@", &alphabet)
@@ -1133,6 +1176,182 @@ mod native {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
     }
 
+    /// Arguments come from the checksum-bound release launcher after it has acquired this program.
+    pub fn launch_release(
+        args: &[String],
+        report: impl FnMut(Value) -> Result<()>,
+    ) -> std::result::Result<(), (u8, Option<String>)> {
+        type Failure = (u8, Option<String>);
+        fn bootstrap(message: String) -> Failure {
+            (1, Some(format!("E_DISTRIBUTION_BOOTSTRAP: {message}")))
+        }
+        fn distribution(message: String) -> Failure {
+            (1, Some(format!("E_DISTRIBUTION: {message}")))
+        }
+        let [
+            root,
+            stage,
+            kind,
+            location,
+            curl,
+            digest,
+            length,
+            replace,
+            defaults,
+            tools @ ..,
+        ] = args
+        else {
+            return Err(bootstrap("invalid release handoff".into()));
+        };
+        let origin = match kind.as_str() {
+            "directory" => Source::Directory {
+                path: location.into(),
+            },
+            "https" => Source::Https {
+                base_url: location.clone(),
+                curl: curl.clone(),
+            },
+            _ => return Err(bootstrap("invalid release source".into())),
+        };
+        source(&origin).map_err(bootstrap)?;
+        let length = length
+            .parse()
+            .map_err(|_| bootstrap("invalid manifest size".into()))?;
+        let replace = replace
+            .parse()
+            .map_err(|_| bootstrap("invalid replace option".into()))?;
+        let (_, use_defaults) = asset_identity::adopt_arguments(replace, !tools.is_empty());
+        let selected = if use_defaults {
+            defaults
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect()
+        } else {
+            tools.to_vec()
+        };
+        struct Launch<'a, F> {
+            root: &'a Path,
+            manifest: PathBuf,
+            source: Source,
+            digest: &'a String,
+            length: u64,
+            replace: bool,
+            tools: Vec<String>,
+            report: F,
+        }
+        use asset_identity::LaunchStep;
+        impl<F: FnMut(Value) -> Result<()>> asset_identity::Transaction<LaunchStep, Failure>
+            for Launch<'_, F>
+        {
+            fn apply(&mut self, step: LaunchStep) -> std::result::Result<bool, Failure> {
+                let mismatch =
+                    || bootstrap(format!("integrity mismatch: {}", self.manifest.display()));
+                match step {
+                    LaunchStep::FetchManifest => match &self.source {
+                        Source::Directory { path } => {
+                            fs::copy(path.join("release.json"), &self.manifest)
+                                .map_err(|e| bootstrap(e.to_string()))?;
+                        }
+                        Source::Https { base_url, curl } => {
+                            use std::os::unix::process::ExitStatusExt;
+                            let status = Command::new(curl)
+                                .args([
+                                    "--disable",
+                                    "--fail",
+                                    "--location",
+                                    "--silent",
+                                    "--show-error",
+                                    "--proto",
+                                    "=https",
+                                    "--proto-redir",
+                                    "=https",
+                                    "--connect-timeout",
+                                    "30",
+                                    "--max-time",
+                                    "300",
+                                    "--output",
+                                ])
+                                .arg(&self.manifest)
+                                .arg("--url")
+                                .arg(format!("{}/release.json", base_url.trim_end_matches('/')))
+                                .status()
+                                .map_err(|e| bootstrap(e.to_string()))?;
+                            if !status.success() {
+                                return Err((
+                                    status
+                                        .code()
+                                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
+                                        as u8,
+                                    None,
+                                ));
+                            }
+                        }
+                    },
+                    LaunchStep::Regular => {
+                        if !self.manifest.is_file() {
+                            return Err(bootstrap(format!(
+                                "missing file: {}",
+                                self.manifest.display()
+                            )));
+                        }
+                    }
+                    LaunchStep::Size => {
+                        if fs::metadata(&self.manifest)
+                            .map_err(|e| bootstrap(e.to_string()))?
+                            .len()
+                            != self.length
+                        {
+                            return Err(mismatch());
+                        }
+                    }
+                    LaunchStep::Digest => {
+                        let (digest, length) = file_identity(&self.manifest).map_err(bootstrap)?;
+                        if !asset_identity::matches_observed_asset(
+                            self.digest,
+                            self.length,
+                            &digest,
+                            length,
+                        ) {
+                            return Err(mismatch());
+                        }
+                    }
+                    LaunchStep::Adopt => {
+                        let outcome = adopt(
+                            self.root,
+                            &self.manifest,
+                            self.source.clone(),
+                            &self.tools,
+                            self.replace,
+                        )
+                        .map_err(distribution)?;
+                        (self.report)(outcome).map_err(distribution)?;
+                    }
+                    LaunchStep::Install => (self.report)(install(self.root).map_err(distribution)?)
+                        .map_err(distribution)?,
+                }
+                Ok(true)
+            }
+        }
+        let manifest = Path::new(stage).join("release.json");
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&manifest)
+            .map_err(|error| bootstrap(error.to_string()))?;
+        let mut launch = Launch {
+            root: Path::new(root),
+            manifest,
+            source: origin,
+            digest,
+            length,
+            replace,
+            tools: selected,
+            report,
+        };
+        asset_identity::run_transaction(&asset_identity::native_release_steps(), &mut launch)?;
+        Ok(())
+    }
+
     pub fn adopt(
         root: &Path,
         manifest: &Path,
@@ -1147,7 +1366,12 @@ mod native {
         let stage = guard.stage()?;
         write(&stage.path().join("lock"), &l)?;
         let bound_lock = inspect(&stage.path().join("lock"), "distribution.json".into())?;
-        launcher(&stage.path().join("launcher"), &l, Some(&bound_lock))?;
+        launcher(
+            &stage.path().join("launcher"),
+            &l,
+            Some(&bound_lock),
+            &BTreeSet::new(),
+        )?;
         let entries: Vec<(PathBuf, String)> = vec![
             (stage.path().join("lock"), LOCK_PATH.into()),
             (stage.path().join("launcher"), BOOTSTRAP_PATH.into()),
