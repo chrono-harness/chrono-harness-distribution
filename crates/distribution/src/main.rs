@@ -47,19 +47,21 @@ pub fn publish<R, E, W: ReportOutput<R, E>>(command: Result<R, E>, output: &mut 
     output.flush()
 }
 
-pub enum Failure<E> { Argument(usize), Distribution(E) }
+pub enum Failure<E> { Argument(usize), Distribution(E), Install(u8, Option<E>) }
 
 pub fn terminal<E>(result: Result<(), Failure<E>>) -> (out: (u8, Option<Failure<E>>))
     ensures out == match result {
         Ok(()) => (0u8, None),
         Err(Failure::Argument(index)) => (2u8, Some(Failure::Argument(index))),
         Err(Failure::Distribution(error)) => (1u8, Some(Failure::Distribution(error))),
+        Err(Failure::Install(code, error)) => (code, Some(Failure::Install(code, error))),
     },
 {
     match result {
         Ok(()) => (0, None),
         Err(error @ Failure::Argument(_)) => (2, Some(error)),
         Err(error @ Failure::Distribution(_)) => (1, Some(error)),
+        Err(error @ Failure::Install(code,_)) => (code, Some(error)),
     }
 }
 }
@@ -86,6 +88,13 @@ mod native {
                 args.push(text);
             }
         }
+        if args
+            .first()
+            .is_some_and(|operation| operation == "install-mise")
+        {
+            return chrono_distribution::mise_install::run(&args[1..])
+                .map_err(|e| Failure::Install(e.status, e.message));
+        }
         publish(chrono_distribution::run(&args), &mut io::stdout().lock())
             .map_err(Failure::Distribution)
     }
@@ -99,7 +108,8 @@ fn main() -> std::process::ExitCode {
             eprintln!("E_USAGE: argument at argv index {index} must be valid UTF-8")
         }
         Some(Failure::Distribution(error)) => eprintln!("E_DISTRIBUTION: {error}"),
-        None => {}
+        Some(Failure::Install(_, Some(error))) => eprintln!("{error}"),
+        Some(Failure::Install(_, None)) | None => {}
     }
     code.into()
 }
