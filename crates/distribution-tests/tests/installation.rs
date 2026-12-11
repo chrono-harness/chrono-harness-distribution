@@ -1854,3 +1854,186 @@ fn action_install_checks_companions_in_recipe_order_before_exposing_the_executab
         )
     );
 }
+
+#[test]
+fn historical_action_replays_only_registered_pins_and_publishes_complete_bindings() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        root.join("curl"),
+    )
+    .unwrap();
+    let action = root.join("action.yml");
+    let bindings = root.join("bindings.json");
+    let environment = root.join("github.env");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.env_clear()
+        .env("PATH", &root)
+        .env("COMPONENT_REPLAY_FIXTURE", &root)
+        .env("RUNNER_OS", "Linux")
+        .env("RUNNER_ARCH", "X64")
+        .env("RUNNER_TEMP", &root)
+        .env("GITHUB_ENV", &environment)
+        .arg("install-fixed-components")
+        .arg("--action")
+        .arg(&action)
+        .arg("--bindings")
+        .arg(&bindings);
+    let lock = root.join("actions.lock");
+    cmd.arg("--actions-lock")
+        .arg(&lock)
+        .args(["--workflow", ".github/workflows/check.yml"]);
+    assert!(cmd.output().unwrap().status.success());
+    assert!(!environment.exists());
+    fs::write(&bindings,serde_json::to_vec(&json!({"components":[
+        {"repository":"chrono-harness/first","program":"first","owner_id":101,"repo_id":201,"environment":"CHRONO_CI_FIRST_EXECUTABLE"},
+        {"repository":"chrono-harness/second","program":"second","owner_id":101,"repo_id":202,"environment":"CHRONO_CI_SECOND_EXECUTABLE"}
+    ]})).unwrap()).unwrap();
+    let selection = r#"runs:
+  using: composite
+  steps:
+    - id: one
+      uses: chrono-harness/first@1111111111111111111111111111111111111111
+    - id: two
+      uses: chrono-harness/second@2222222222222222222222222222222222222222
+    - shell: bash
+      env:
+        CHRONO_CI_FIRST_EXECUTABLE: ${{ steps.one.outputs.executable }}
+        CHRONO_CI_SECOND_EXECUTABLE: ${{ steps.two.outputs.executable }}
+      run: |
+        printf 'CHRONO_CI_FIRST_EXECUTABLE=%s\n' "$CHRONO_CI_FIRST_EXECUTABLE" >> "$GITHUB_ENV"
+        printf 'CHRONO_CI_SECOND_EXECUTABLE=%s\n' "$CHRONO_CI_SECOND_EXECUTABLE" >> "$GITHUB_ENV"
+"#;
+    fs::write(&environment, "previous=value\n").unwrap();
+    for other in [
+        selection.replace("chrono-harness/first@", "unknown/first@"),
+        selection.replace(&"1".repeat(40), "main"),
+        selection.replace("id: two", "id: one"),
+        selection.replace("steps.two.outputs", "steps.one.outputs"),
+        selection.replace("printf 'CHRONO_CI_FIRST", "unexpected 'CHRONO_CI_FIRST"),
+    ] {
+        fs::write(&action, other).unwrap();
+        assert!(!cmd.output().unwrap().status.success());
+        assert!(!root.join("calls").exists());
+        assert_eq!(
+            fs::read_to_string(&environment).unwrap(),
+            "previous=value\n"
+        );
+    }
+    fs::write(&action, selection).unwrap();
+    let first = format!("chrono-harness/first@{}", "1".repeat(40));
+    let second = format!("chrono-harness/second@{}", "2".repeat(40));
+    let locked = json!({"version":"v0.0.3","workflows":{".github/workflows/check.yml":[first,second]},
+        "dependencies":{&first:{"commit":format!("sha1-{}","1".repeat(40)),"owner_id":101,"repo_id":201},
+                        &second:{"commit":format!("sha1-{}","2".repeat(40)),"owner_id":101,"repo_id":202}}});
+    for (path, wrong) in [
+        ("/version".to_owned(), json!("unknown")),
+        (
+            "/workflows/.github~1workflows~1check.yml".to_owned(),
+            json!([first]),
+        ),
+        (
+            "/workflows/.github~1workflows~1check.yml".to_owned(),
+            json!([first, first, second]),
+        ),
+        (
+            format!(
+                "/dependencies/chrono-harness~1first@{}/commit",
+                "1".repeat(40)
+            ),
+            json!(format!("sha1-{}", "2".repeat(40))),
+        ),
+        (
+            format!(
+                "/dependencies/chrono-harness~1first@{}/owner_id",
+                "1".repeat(40)
+            ),
+            json!(102),
+        ),
+        (
+            format!(
+                "/dependencies/chrono-harness~1first@{}/repo_id",
+                "1".repeat(40)
+            ),
+            json!(202),
+        ),
+    ] {
+        let mut other = locked.clone();
+        *other.pointer_mut(&path).unwrap() = wrong;
+        fs::write(&lock, serde_json::to_vec(&other).unwrap()).unwrap();
+        assert!(!cmd.output().unwrap().status.success(), "{path}");
+        assert!(!root.join("calls").exists());
+        assert_eq!(
+            fs::read_to_string(&environment).unwrap(),
+            "previous=value\n"
+        );
+    }
+    fs::write(&lock, serde_json::to_vec(&locked).unwrap()).unwrap();
+    let recipe = |repo: &str, tools: &[&str]| {
+        tools.iter().map(|tool|{
+            let digest=hex::encode(Sha256::digest(tool.as_bytes()));
+            format!("[tools.\"http:{tool}\"]\nbin=\"{tool}\"\n[tools.\"http:{tool}\".platforms]\nlinux-x64={{url=\"https://github.com/chrono-harness/{repo}/releases/download/v1/{tool}\",checksum=\"sha256:{digest}\"}}\n")
+        }).collect::<String>()
+    };
+    let first = recipe("first", &["first", "helper"]);
+    let second = recipe("second", &["second"]);
+    fs::write(root.join("first"), &first).unwrap();
+    fs::write(root.join("second"), &second).unwrap();
+    fs::write(root.join("fail-fetch"), "").unwrap();
+    assert_eq!(cmd.output().unwrap().status.code(), Some(22));
+    assert_eq!(
+        fs::read_to_string(&environment).unwrap(),
+        "previous=value\n"
+    );
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 4);
+    assert!(calls.lines().nth(2).unwrap().contains("/helper?request="));
+    assert!(calls.ends_with(&format!("/second/{}/mise.toml\n", "2".repeat(40))));
+    fs::remove_file(root.join("fail-fetch")).unwrap();
+    fs::write(
+        root.join("second"),
+        second.replace("chrono-harness/second/", "other/second/"),
+    )
+    .unwrap();
+    let rejected = cmd.output().unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("outside its registered release"));
+    assert_eq!(
+        fs::read_to_string(&environment).unwrap(),
+        "previous=value\n"
+    );
+    fs::write(root.join("second"), second).unwrap();
+    let done = cmd.output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert!(done.stdout.is_empty());
+    let values = fs::read_to_string(&environment).unwrap();
+    let rows: Vec<_> = values.lines().collect();
+    assert_eq!(rows[0], "previous=value");
+    assert_eq!(rows.len(), 3);
+    for (line, name, key) in [
+        (rows[1], "first", "CHRONO_CI_FIRST_EXECUTABLE"),
+        (rows[2], "second", "CHRONO_CI_SECOND_EXECUTABLE"),
+    ] {
+        let (variable, path) = line.split_once('=').unwrap();
+        assert_eq!(variable, key);
+        let path = Path::new(path);
+        assert_eq!(path.file_name().unwrap(), name);
+        assert!(
+            path.parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("chrono-component.")
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), name);
+        if name == "first" {
+            assert_eq!(
+                fs::read_to_string(path.with_file_name("helper")).unwrap(),
+                "helper"
+            );
+        }
+    }
+}

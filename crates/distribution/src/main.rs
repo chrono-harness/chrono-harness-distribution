@@ -96,6 +96,13 @@ mod native {
         }
         if args
             .first()
+            .is_some_and(|op| op == "install-fixed-components")
+        {
+            return chrono_distribution::mise_install::run_fixed_components(&args[1..])
+                .map_err(|e| Failure::Install(e.status, e.message));
+        }
+        if args
+            .first()
             .is_some_and(|operation| operation == "install-component-action")
         {
             return chrono_distribution::mise_install::run_action(&args[1..])
