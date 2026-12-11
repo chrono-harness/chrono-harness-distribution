@@ -90,6 +90,8 @@
       "assets": ".chrono-harness/state/assets/full-context.json"
     },
     "worktree_origin": {
+      "source": "github-branch-publication",
+      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
       "retained_inputs": ".chrono-harness/state/inputs/retained.json"
     }
   }

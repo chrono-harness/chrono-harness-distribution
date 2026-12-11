@@ -97,7 +97,7 @@ roadmap_actions_lock: false
 strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
-    chrono-ci: v0.1.13
+    chrono-ci: v0.1.19
     chrono-harness: v0.1.34
     chrono-inputs: v0.1.11
     chrono-judge-ci: v0.1.21
@@ -105,8 +105,8 @@ tool_versions:
     chrono-judge-filemap: v0.1.15
     chrono-judge-mixed: v0.1.11
     chrono-judge-projects: v0.1.19
-    chrono-judge-registration: v0.1.24
+    chrono-judge-registration: v0.1.29
     chrono-judge-routes: v0.1.14
-    chrono-judge-workflow: v0.1.12
+    chrono-judge-workflow: v0.1.14
     chrono-pr: v0.1.27
     chrono-worktree: v0.1.25
