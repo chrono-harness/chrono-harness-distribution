@@ -102,7 +102,7 @@ jobs:
       binary: chrono-distribution
       tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   consume-public-launchers:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/105-linux-release-acceptance' && inputs.tag == 'v0.1.11-alpha.2'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/integration/105-linux-release-acceptance' && inputs.tag == 'v0.1.11-alpha.4'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

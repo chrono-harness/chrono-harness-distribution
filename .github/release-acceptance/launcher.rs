@@ -122,6 +122,11 @@ fn exercise(producer: &Path, seed: &Path, tool: &Path, root: &Path, native: bool
             .contains("\"$installer\" launch-release-v1"),
         native
     );
+    if native {
+        let rendered = fs::read_to_string(&script).unwrap();
+        assert!(!rendered.contains("adopt_manifest()"));
+        assert!(!rendered.contains("install_tools()"));
+    }
     let options = ["--tool", "chrono-host-release"];
     for _ in 0..2 {
         let output = launch(&script, &host, &scratch, &options, 0);
@@ -171,32 +176,37 @@ fn exercise(producer: &Path, seed: &Path, tool: &Path, root: &Path, native: bool
 }
 
 fn main() {
-    let (suffix, previous, current, payload) = match env::consts::ARCH {
-        "x86_64" => (
+    let (suffix, previous, current, payload) = match (env::consts::OS, env::consts::ARCH) {
+        ("linux", "x86_64") => (
             "linux-x86_64",
             "8ce6094e1aec442517eab2e14290d0dc15abf94f659112ccbd168b48917c1e54",
-            "7a766aa5196048ba0ef43d7813c558a066bbe63ee898902fedc999dadd662022",
+            "08da00ef205d78fbe6737178ac28a22094af61cada0e93a659743760657da26c",
             "2b45bf955ca252da1d16459410d1a3844719beeddfd310b5e5179e3c1e5a5ffe",
         ),
-        "aarch64" => (
+        ("linux", "aarch64") => (
             "linux-aarch64",
             "3fd8234c4bb2b7ecd367a72e638bd3ef9ea9f5c2e5cdfc8e04994204ab37ae40",
-            "f95c3d7b5aca8a8b1da65ecbf952913d26f8d7273c0abdca44066248aa32ee61",
+            "2c56e4eb4ff34a1af98d38a627a45d4f10b77b17f105e7e7fa3b9c99dfa8e95c",
             "c5762f71203b9c037c8b7a3822341e66260291b807dea40ec0211f23066fbd9a",
+        ),
+        ("macos", "aarch64") => (
+            "macos-aarch64",
+            "4a8a655e761f9713c77528510c09361247cc486e7305e8b2b0a7ef949b8ac5e5",
+            "9223646e96a13de52f300f4f31544ef4479da8e795abdc8050ccecec8e7eb292",
+            "c9f82ac42e28ab1a8f785b5502baa8c52e31b8d17ac84bbcadc143b0f25f92ad",
         ),
         _ => panic!("unregistered processor"),
     };
-    assert_eq!(env::consts::OS, "linux");
     let root = PathBuf::from(env::var_os("RUNNER_TEMP").unwrap()).join("distribution-105");
     let old = root.join("alpha1");
-    let new = root.join("alpha2");
+    let new = root.join("alpha4");
     for path in [&old, &new] {
         fs::create_dir_all(path).unwrap();
     }
     let asset = format!("chrono-distribution-{suffix}");
     let repo = "chrono-harness/chrono-harness-distribution";
     let seed = download(&old, repo, "v0.1.11-alpha.1", &asset, previous);
-    let producer = download(&new, repo, "v0.1.11-alpha.2", &asset, current);
+    let producer = download(&new, repo, "v0.1.11-alpha.4", &asset, current);
     let tool = download(
         &root,
         "chrono-harness/chrono-harness-host-release",
