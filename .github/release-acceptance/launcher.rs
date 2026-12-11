@@ -155,10 +155,18 @@ fn exercise(producer: &Path, seed: &Path, tool: &Path, root: &Path, native: bool
     assert!(String::from_utf8(invalid.stderr)
         .unwrap()
         .contains("--tool is only valid for release adoption"));
-    let version = run(Command::new(&installed).arg("--version"), 0);
+    let headers = root.join("last-page.headers");
+    fs::write(&headers, b"HTTP/2 200\r\n\r\n").unwrap();
+    let result = run(
+        Command::new(&installed)
+            .args(["resolve-install-v1", "--page-state"])
+            .arg(headers),
+        0,
+    );
+    assert_eq!(result.stdout, b"done\n");
     println!(
-        "native={native} first=0 repeat=0 locked=0 bad_size=1 bad_digest=1 bad_arg=1 installed={}",
-        String::from_utf8_lossy(&version.stdout).trim()
+        "native={native} first=0 repeat=0 locked=0 bad_size=1 bad_digest=1 bad_arg=1 installed_page_state={}",
+        String::from_utf8_lossy(&result.stdout).trim()
     );
 }
 
