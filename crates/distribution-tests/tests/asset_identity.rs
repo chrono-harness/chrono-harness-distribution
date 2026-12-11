@@ -54,11 +54,11 @@ fn expect(ok: bool)
     if !ok { panic!(); }
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[test]
+#[cfg_attr(not(verus_keep_ghost), test)]
 fn action_install_selects_only_the_three_published_runner_platforms() {
     #[cfg(verus_keep_ghost)] use policy::mise_install::{ActionPlatform,action_platform,action_output};
     #[cfg(not(verus_keep_ghost))] use chrono_distribution::mise_install::{ActionPlatform,action_platform,action_output};
+    proof {reveal_strlit("Linux");reveal_strlit("X64");reveal_strlit("ARM64");reveal_strlit("macOS");reveal_strlit("Windows");}
     expect(action_platform("Linux","X64") matches ActionPlatform::LinuxX64);
     expect(action_platform("Linux","ARM64") matches ActionPlatform::LinuxArm64);
     expect(action_platform("macOS","ARM64") matches ActionPlatform::MacArm64);
@@ -69,6 +69,7 @@ fn action_install_selects_only_the_three_published_runner_platforms() {
     expect(action_output(true,true)==(true,true));
 }
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn hosted_ci_consumes_action_outputs_and_keeps_pinned_mise_fallbacks() {
     let source = deployed_ci_installer();

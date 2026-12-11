@@ -10,11 +10,10 @@ verus! {
 pub enum ActionPlatform { LinuxX64, LinuxArm64, MacArm64, Unsupported }
 
 pub fn action_platform(os: &str, arch: &str) -> (selected: ActionPlatform)
-    ensures
-        (selected is LinuxX64) == (os@ == "Linux"@ && arch@ == "X64"@),
-        (selected is LinuxArm64) == (os@ == "Linux"@ && arch@ == "ARM64"@),
-        (selected is MacArm64) == (os@ == "macOS"@ && arch@ == "ARM64"@),
-        (selected is Unsupported) == !((os@ == "Linux"@ && (arch@ == "X64"@ || arch@ == "ARM64"@)) || (os@ == "macOS"@ && arch@ == "ARM64"@)),
+    ensures selected == if os@ == "Linux"@ && arch@ == "X64"@ { ActionPlatform::LinuxX64 }
+        else if os@ == "Linux"@ && arch@ == "ARM64"@ { ActionPlatform::LinuxArm64 }
+        else if os@ == "macOS"@ && arch@ == "ARM64"@ { ActionPlatform::MacArm64 }
+        else { ActionPlatform::Unsupported },
 {
     #[cfg(verus_keep_ghost)]
     use super::same_text;
