@@ -1722,7 +1722,7 @@ fn action_install_checks_companions_in_recipe_order_before_exposing_the_executab
     let pin = stage.path().join("mise.toml");
     let outputs = stage.path().join("outputs");
     let paths = stage.path().join("paths");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
     cmd.args(["install-component-action", "z-main"])
         .arg(&pin)
         .env("RUNNER_OS", "Linux")
