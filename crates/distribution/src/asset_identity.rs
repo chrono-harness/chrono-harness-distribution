@@ -10,6 +10,10 @@ use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 pub mod cli;
 
 #[cfg(verus_keep_ghost)]
+#[path = "mise_install.rs"]
+pub mod mise_install;
+
+#[cfg(verus_keep_ghost)]
 #[path = "staging.rs"]
 mod staging;
 #[cfg(not(verus_keep_ghost))]

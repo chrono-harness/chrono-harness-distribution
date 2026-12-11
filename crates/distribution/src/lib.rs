@@ -4,6 +4,8 @@
 #[cfg(not(verus_keep_ghost))]
 pub mod asset_identity;
 #[cfg(not(verus_keep_ghost))]
+pub mod mise_install;
+#[cfg(not(verus_keep_ghost))]
 mod staging;
 
 #[cfg(verus_keep_ghost)]
@@ -167,7 +169,7 @@ mod native {
         Ok(())
     }
 
-    fn file_identity(path: &Path) -> Result<(String, u64)> {
+    pub(super) fn file_identity(path: &Path) -> Result<(String, u64)> {
         require_regular_file(path)?;
         let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !file.metadata().map_err(|e| e.to_string())?.is_file() {

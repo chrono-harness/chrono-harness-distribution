@@ -27,3 +27,5 @@
 从 GitHub Release 取单个资产时，运行 `chrono-distribution fetch-release --repository OWNER/REPO --tag TAG --asset NAME --output FILE --sha256 HEX`。比较发布的 JSON 与本地完整文档时，使用 `--expected-json EXPECTED.json`。通过校验后才替换输出。HTTP 618 时从原发布入口重新取址，最多三次。
 
 调用方持有包内清单身份时，运行 `chrono-distribution fetch-published --repository OWNER/REPO --tag TAG --asset NAME --output FILE -- VERIFIER [ARG...]`。该入口使用已认证的 GitHub CLI 读取已发布标签和完整资产列表，按资产 ID 下载暂存文件。它核对发布方声明的长度及提供的 SHA-256，再把暂存路径作为最后一个参数传给调用方的只读校验命令。命令须以退出码报告结果。校验全部通过后才原子替换 FILE。
+
+Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。PATH 相对于宿主，列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。

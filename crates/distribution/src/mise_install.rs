@@ -1,0 +1,697 @@
+//! Installation of independent mise HTTP tools selected by a host.
+#![allow(unexpected_cfgs)]
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+verus! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step { Resolve, Install, Verify, PublishSelection, BindPrograms }
+
+pub fn steps() -> (ordered: [Step; 5])
+    ensures ordered@ == seq![Step::Resolve, Step::Install, Step::Verify, Step::PublishSelection, Step::BindPrograms],
+{
+    [Step::Resolve, Step::Install, Step::Verify, Step::PublishSelection, Step::BindPrograms]
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recipe { Disabled, Pinned, FixedCi, Resolve }
+
+pub fn recipe(disabled: bool, pinned: bool, fixed: bool, overridden: bool) -> (r: Recipe)
+    ensures r == if disabled {Recipe::Disabled} else if pinned {Recipe::Pinned}
+        else if fixed && !overridden {Recipe::FixedCi} else {Recipe::Resolve},
+{
+    if disabled { Recipe::Disabled } else if pinned { Recipe::Pinned }
+    else if fixed && !overridden { Recipe::FixedCi } else { Recipe::Resolve }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub use native::{Failure, run};
+
+#[cfg(not(verus_keep_ghost))]
+mod native {
+    use super::{Recipe, Step, recipe, steps};
+    use crate::asset_identity::{self, Transaction};
+    use serde::Deserialize;
+    use std::{
+        collections::BTreeMap,
+        env,
+        ffi::OsString,
+        fs,
+        io::{self, Write},
+        os::unix::{fs::symlink, process::ExitStatusExt},
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
+    use tempfile::TempDir;
+
+    #[derive(Debug)]
+    pub struct Failure {
+        pub status: u8,
+        pub message: Option<String>,
+    }
+    type Result<T> = std::result::Result<T, Failure>;
+
+    impl From<String> for Failure {
+        fn from(message: String) -> Self {
+            Self {
+                status: 1,
+                message: Some(message),
+            }
+        }
+    }
+    impl From<io::Error> for Failure {
+        fn from(error: io::Error) -> Self {
+            error.to_string().into()
+        }
+    }
+    fn fail<T>(message: impl Into<String>) -> Result<T> {
+        Err(message.into().into())
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Plan {
+        tools: Vec<Tool>,
+        selection: Selection,
+        bind_registered: bool,
+        resolver: Resolver,
+    }
+    #[derive(Clone, Copy, PartialEq, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    enum Selection {
+        Receipt,
+        MiseOverlay,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Tool {
+        command: String,
+        repository: String,
+        selector: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Resolver {
+        version: String,
+        linux_sha256: String,
+        macos_sha256: String,
+    }
+
+    fn validate_channel(value: &str) -> Result<()> {
+        if matches!(value, "stable" | "preview") {
+            return Ok(());
+        }
+        if value.is_empty()
+            || value
+                .bytes()
+                .any(|b| !b.is_ascii_alphanumeric() && !b".-".contains(&b))
+        {
+            return fail("Invalid CHRONO_TOOL_CHANNEL.");
+        }
+        let named = value.strip_prefix('v').unwrap_or("");
+        let (version, suffix) = named
+            .split_once('-')
+            .map_or((named, None), |(v, s)| (v, Some(s)));
+        let parts: Vec<_> = version.split('.').collect();
+        let valid_version = parts.len() == 3
+            && parts
+                .iter()
+                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let valid_suffix = suffix.is_none_or(|s| {
+            s.split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        });
+        if valid_version && valid_suffix {
+            Ok(())
+        } else {
+            fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.")
+        }
+    }
+
+    fn regular(path: &Path) -> Result<()> {
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => Ok(()),
+            Ok(_) => fail(format!(
+                "Expected a regular installation selection: {}",
+                path.display()
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn directory(path: &Path) -> Result<()> {
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => Ok(()),
+            Ok(_) => fail(format!(
+                "Expected an installation state directory: {}",
+                path.display()
+            )),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn validate_target(root: &Path, mode: Selection) -> Result<()> {
+        let legacy = root.join(".config/mise/conf.d/zz-chrono-harness-resolved.toml");
+        if mode == Selection::MiseOverlay {
+            return regular(&legacy);
+        }
+        let config = root.join(".chrono-harness");
+        let state = config.join("state");
+        let selection = state.join("tool-selection");
+        for path in [&config, &state, &selection] {
+            directory(path)?;
+        }
+        regular(&legacy)?;
+        regular(&selection.join("versions.toml"))?;
+        match fs::read_dir(&selection) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_name() != "versions.toml" {
+                        return fail(format!(
+                            "Unexpected installation data entry: {}",
+                            entry.path().display()
+                        ));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    fn json(path: &Path) -> Result<serde_json::Value> {
+        serde_json::from_reader(fs::File::open(path)?).map_err(|e| e.to_string().into())
+    }
+    fn programs(root: &Path, platform: &str) -> Result<Vec<String>> {
+        let registry = ".chrono-harness/config.json";
+        let config_path = root.join(registry);
+        if fs::symlink_metadata(root.join(".chrono-harness"))?
+            .file_type()
+            .is_symlink()
+            || !fs::symlink_metadata(&config_path).is_ok_and(|m| m.is_file())
+        {
+            return fail(format!("Expected a regular host config: {registry}"));
+        }
+        let selector = json(&config_path)?;
+        let selected = match selector["schema"].as_str() {
+            Some("chrono-git-configs/v1") => selector["platforms"][platform]
+                .as_str()
+                .filter(|p| !p.is_empty() && !p.bytes().any(|b| b < 32 || b == 127))
+                .ok_or_else(|| Failure {
+                    status: 5,
+                    message: Some(format!("Missing or invalid host config for {platform}")),
+                })?,
+            Some(s) if s.starts_with("chrono-git-configs/") => {
+                return Err(Failure {
+                    status: 5,
+                    message: Some(format!("Unsupported host config selector: {s}")),
+                });
+            }
+            _ => registry,
+        };
+        if selected.split('/').any(|p| matches!(p, "" | "." | "..")) {
+            return fail(format!("Invalid host config path: {selected}"));
+        }
+        let mut relative = Path::new(selected);
+        while !relative.as_os_str().is_empty() {
+            if root
+                .join(relative)
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_symlink())
+            {
+                return fail(format!(
+                    "Symbolic link in host config path: {}",
+                    relative.display()
+                ));
+            }
+            relative = relative.parent().unwrap_or_else(|| Path::new(""));
+        }
+        if !root.join(selected).is_file() {
+            return fail(format!("Expected a regular host config: {selected}"));
+        }
+        let config = if selected == registry {
+            selector
+        } else {
+            json(&root.join(selected))?
+        };
+        let tools = config["tools"]
+            .as_array()
+            .ok_or_else(|| Failure::from("missing registered tools".to_owned()))?;
+        Ok(tools
+            .iter()
+            .filter_map(|tool| {
+                tool["program"]
+                    .as_str()?
+                    .strip_prefix(".chrono-harness/bin/")
+                    .map(str::to_owned)
+            })
+            .collect())
+    }
+
+    fn checked(command: &mut Command, capture: bool) -> Result<Vec<u8>> {
+        command.stderr(Stdio::inherit()).stdin(Stdio::inherit());
+        command.stdout(if capture {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        });
+        let output = command.output()?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            let code = output
+                .status
+                .code()
+                .unwrap_or_else(|| 128 + output.status.signal().unwrap_or(1));
+            Err(Failure {
+                status: u8::try_from(code).unwrap_or(1),
+                message: None,
+            })
+        }
+    }
+
+    fn verify(path: &Path, expected: &str) -> Result<()> {
+        let canonical = path.canonicalize()?;
+        let (digest, _) = crate::native::file_identity(&canonical)?;
+        if digest == expected {
+            Ok(())
+        } else {
+            fail(format!("SHA-256 mismatch for {}", path.display()))
+        }
+    }
+
+    struct Selected {
+        name: String,
+        version: String,
+        expected: String,
+    }
+    struct Installer<'a> {
+        root: PathBuf,
+        plan: &'a Plan,
+        work: TempDir,
+        downloads: Option<TempDir>,
+        machine: &'static str,
+        platform: &'static str,
+        other: &'static str,
+        channel: Option<String>,
+        config_dir: PathBuf,
+        ignored: OsString,
+        trusted: OsString,
+        manifest: PathBuf,
+        receipt: String,
+        programs: Vec<String>,
+        selected: Vec<Selected>,
+        verified: BTreeMap<String, PathBuf>,
+    }
+
+    impl Installer<'_> {
+        fn mise(&self) -> Command {
+            let mut command = Command::new("mise");
+            command
+                .current_dir(&self.root)
+                .env("MISE_IGNORED_CONFIG_PATHS", &self.ignored)
+                .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
+            command
+        }
+        fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
+            let mut command = self.mise();
+            if staged {
+                command.arg("-C").arg(self.work.path());
+            }
+            let bytes = checked(command.arg("which").arg(name), true)?;
+            use std::os::unix::ffi::OsStringExt;
+            let mut path = bytes;
+            while path.last() == Some(&b'\n') {
+                path.pop();
+            }
+            Ok(PathBuf::from(OsString::from_vec(path)))
+        }
+        fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {
+            if self.downloads.is_none() {
+                let supplied = env::temp_dir().canonicalize()?;
+                let parent = if supplied.starts_with(&self.root) {
+                    Path::new("/tmp")
+                } else {
+                    &supplied
+                };
+                let downloads = tempfile::Builder::new()
+                    .prefix("chrono-install.")
+                    .tempdir_in(parent)?;
+                let executable = downloads.path().join("chrono-host-release");
+                let resolver = &self.plan.resolver;
+                let directory = downloads.path().file_name().unwrap().to_string_lossy();
+                let url = format!(
+                    "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v{}/chrono-host-release-{}?request={directory}",
+                    resolver.version, self.machine
+                );
+                checked(
+                    Command::new("curl")
+                        .current_dir(&self.root)
+                        .args([
+                            "--disable",
+                            "--proto",
+                            "=https",
+                            "--proto-redir",
+                            "=https",
+                            "--fail",
+                            "--silent",
+                            "--show-error",
+                            "--location",
+                        ])
+                        .arg(url)
+                        .arg("-o")
+                        .arg(&executable),
+                    false,
+                )?;
+                let digest = if self.platform == "linux-x64" {
+                    &resolver.linux_sha256
+                } else {
+                    &resolver.macos_sha256
+                };
+                verify(&executable, digest)?;
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+                self.downloads = Some(downloads);
+            }
+            let downloads = self.downloads.as_ref().unwrap().path();
+            let seed = downloads.join("chrono-host-release");
+            let (_, repo) = tool
+                .repository
+                .split_once('/')
+                .ok_or_else(|| Failure::from("Invalid release repository".to_owned()))?;
+            if !asset_identity::valid_name(repo.as_bytes()) {
+                return fail("Invalid release repository");
+            }
+            let pages = downloads.join(repo);
+            if !pages.is_dir() {
+                checked(
+                    Command::new(&seed)
+                        .current_dir(&self.root)
+                        .args(["resolve-install-v1", "--download-pages", &tool.repository])
+                        .arg(&pages),
+                    false,
+                )?;
+            }
+            let mut inputs = fs::read_dir(&pages)?
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            inputs.retain(|p| p.extension().is_some_and(|x| x == "json"));
+            inputs.sort();
+            let mut command = Command::new(seed);
+            let bytes = checked(
+                command
+                    .current_dir(&self.root)
+                    .args([
+                        "resolve-install-v1",
+                        "--fresh-mise-tool",
+                        &tool.command,
+                        &tool.repository,
+                        selector,
+                    ])
+                    .arg(format!("{}-linux-x86_64", tool.command))
+                    .arg(format!("{}-macos-aarch64", tool.command))
+                    .args(inputs),
+                true,
+            )?;
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&self.manifest)?
+                .write_all(&bytes)?;
+            Ok(())
+        }
+        fn resolve(&mut self) -> Result<()> {
+            let fixed = if self.plan.selection == Selection::Receipt && self.channel.is_none() {
+                env::var_os("CHRONO_CI_FIXED_PINS").filter(|p| !p.is_empty())
+            } else {
+                None
+            };
+            let fixed_text = match fixed {
+                Some(path) => fs::read_to_string(path)?,
+                None => String::new(),
+            };
+            fs::write(&self.manifest, &fixed_text)?;
+            let disabled = checked(self.mise().args(["settings", "get", "disable_tools"]), true)?;
+            let disabled = String::from_utf8(disabled).map_err(|e| e.to_string())?;
+            validate_target(&self.root, self.plan.selection)?;
+            let pins = self.config_dir.join("chrono-harness.toml");
+            for tool in &self.plan.tools {
+                if !asset_identity::valid_name(tool.command.as_bytes()) {
+                    return fail("Invalid tool name");
+                }
+                let selector = self
+                    .channel
+                    .clone()
+                    .unwrap_or_else(|| tool.selector.clone());
+                let key = format!("http:{}", tool.command);
+                let disabled = disabled.contains(&format!("\"{key}\""));
+                let has_fixed = fixed_text
+                    .lines()
+                    .any(|line| line == format!("[tools.\"{key}\"]"));
+                let source = match recipe(
+                    disabled,
+                    selector == "pinned",
+                    has_fixed,
+                    self.channel.is_some(),
+                ) {
+                    Recipe::Disabled => continue,
+                    Recipe::Pinned => &pins,
+                    Recipe::FixedCi => &self.manifest,
+                    Recipe::Resolve => {
+                        self.dynamic(tool, &selector)?;
+                        &self.manifest
+                    }
+                };
+                let data: toml::Value = toml::from_str(&fs::read_to_string(source)?)
+                    .map_err(|e: toml::de::Error| e.to_string())?;
+                let entry = data
+                    .get("tools")
+                    .and_then(|t| t.get(&key))
+                    .ok_or_else(|| format!("missing mise recipe: {key}"))?;
+                let version = entry
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("missing version for {key}"))?;
+                let checksum = |platform: &str| {
+                    entry
+                        .get("platforms")
+                        .and_then(|v| v.get(platform))
+                        .and_then(|v| v.get("checksum"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| format!("missing checksum for {key} on {platform}"))
+                };
+                let expected = checksum(self.platform)?;
+                if self.plan.selection == Selection::Receipt && selector != "pinned" {
+                    let other = checksum(self.other)?;
+                    let (linux, mac) = if self.platform == "linux-x64" {
+                        (expected, other)
+                    } else {
+                        (other, expected)
+                    };
+                    self.receipt.push_str(&format!(
+                        "{} = [\"{version}\", \"{linux}\", \"{mac}\"]\n",
+                        tool.command
+                    ));
+                }
+                self.selected.push(Selected {
+                    name: tool.command.clone(),
+                    version: version.to_owned(),
+                    expected: expected.to_owned(),
+                });
+            }
+            Ok(())
+        }
+        fn install(&self) -> Result<()> {
+            if !self.selected.is_empty() {
+                let mut command = self.mise();
+                command.arg("-C").arg(self.work.path()).arg("install");
+                for tool in &self.selected {
+                    command.arg(format!("http:{}@{}", tool.name, tool.version));
+                }
+                checked(&mut command, false)?;
+            }
+            checked(
+                self.mise().arg("-C").arg(self.work.path()).arg("install"),
+                false,
+            )?;
+            Ok(())
+        }
+        fn verify(&mut self) -> Result<()> {
+            for tool in &self.selected {
+                let path = self.which(&tool.name, true)?;
+                verify(
+                    &path,
+                    tool.expected
+                        .strip_prefix("sha256:")
+                        .unwrap_or(&tool.expected),
+                )?;
+                self.verified.insert(tool.name.clone(), path);
+            }
+            Ok(())
+        }
+        fn publish(&self) -> Result<()> {
+            fn remove(path: &Path) -> Result<()> {
+                match fs::remove_file(path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            validate_target(&self.root, self.plan.selection)?;
+            let legacy = self.config_dir.join("zz-chrono-harness-resolved.toml");
+            if self.plan.selection == Selection::MiseOverlay {
+                if self.manifest.metadata()?.len() == 0 {
+                    return remove(&legacy);
+                }
+                fs::rename(&self.manifest, legacy)?;
+                return Ok(());
+            }
+            let directory = self.root.join(".chrono-harness/state/tool-selection");
+            let receipt = directory.join("versions.toml");
+            if self.receipt.is_empty() {
+                remove(&receipt)?;
+            } else {
+                fs::create_dir_all(&directory)?;
+                validate_target(&self.root, self.plan.selection)?;
+                let staged = self.work.path().join("versions.toml");
+                fs::write(&staged, &self.receipt)?;
+                fs::rename(staged, receipt)?;
+            }
+            remove(&legacy)
+        }
+        fn bind(&self) -> Result<()> {
+            if !self.plan.bind_registered {
+                return Ok(());
+            }
+            let bin = self.root.join(".chrono-harness/bin");
+            if fs::symlink_metadata(&bin).is_ok_and(|m| m.file_type().is_symlink()) {
+                return fail(
+                    "Cannot bind installed tools through symbolic link .chrono-harness/bin",
+                );
+            }
+            fs::create_dir_all(&bin)?;
+            for name in &self.programs {
+                if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains('/') {
+                    return fail(format!(
+                        "Invalid registered executable: .chrono-harness/bin/{name}"
+                    ));
+                }
+                let destination = bin.join(name);
+                if fs::symlink_metadata(&destination).is_ok_and(|m| !m.file_type().is_symlink()) {
+                    return fail(format!(
+                        "Cannot bind the installed tool over .chrono-harness/bin/{name}"
+                    ));
+                }
+                let path = if name == "mise" && self.plan.selection == Selection::MiseOverlay {
+                    let search = env::var_os("PATH").unwrap_or_default();
+                    let located = env::split_paths(&search)
+                        .map(|dir| dir.join(name))
+                        .find(|p| p.is_file())
+                        .ok_or_else(|| "missing mise executable".to_owned())?;
+                    located.canonicalize()?
+                } else if let Some(verified) = self.verified.get(name) {
+                    verified.clone()
+                } else {
+                    self.which(name, false)?
+                };
+                let link = self.work.path().join("binding");
+                symlink(path, &link)?;
+                fs::rename(&link, destination)?;
+            }
+            Ok(())
+        }
+    }
+    impl Transaction<Step, Failure> for Installer<'_> {
+        fn apply(&mut self, step: Step) -> Result<bool> {
+            match step {
+                Step::Resolve => self.resolve(),
+                Step::Install => self.install(),
+                Step::Verify => self.verify(),
+                Step::PublishSelection => self.publish(),
+                Step::BindPrograms => self.bind(),
+            }?;
+            Ok(true)
+        }
+    }
+
+    pub fn run(args: &[String]) -> Result<()> {
+        let [root_key, root, plan_key, input] = args else {
+            return fail("expected install-mise --host-root ROOT --request PATH");
+        };
+        if root_key != "--host-root" || plan_key != "--request" {
+            return fail("expected install-mise --host-root ROOT --request PATH");
+        }
+        let root = Path::new(root).canonicalize()?;
+        let plan: Plan =
+            serde_json::from_reader(fs::File::open(crate::member_path(&root, input)?)?)
+                .map_err(|e| e.to_string())?;
+        if plan.tools.is_empty() {
+            checked(
+                Command::new("mise").current_dir(&root).arg("install"),
+                false,
+            )?;
+            return Ok(());
+        }
+        let channel = env::var("CHRONO_TOOL_CHANNEL").ok();
+        if let Some(value) = &channel {
+            validate_channel(value)?;
+        }
+        let (platform, machine, other) = match (env::consts::OS, env::consts::ARCH) {
+            ("linux", "x86_64") => ("linux-x64", "linux-x86_64", "macos-arm64"),
+            ("macos", "aarch64") => ("macos-arm64", "macos-aarch64", "linux-x64"),
+            _ => return fail("Unsupported installation platform."),
+        };
+        let programs = if plan.bind_registered {
+            programs(&root, machine)?
+        } else {
+            Vec::new()
+        };
+        let config_dir = root.join(".config/mise/conf.d");
+        let work = tempfile::Builder::new()
+            .prefix(".chrono-install.")
+            .tempdir_in(&config_dir)?;
+        let manifest = work.path().join("mise.toml");
+        let mut ignored = env::var_os("MISE_IGNORED_CONFIG_PATHS").unwrap_or_default();
+        for name in [
+            "zz-chrono-harness-resolved.toml",
+            "selected-chrono-harness.toml",
+        ] {
+            if name == "selected-chrono-harness.toml" && plan.selection == Selection::MiseOverlay {
+                continue;
+            }
+            if !ignored.is_empty() {
+                ignored.push(":");
+            }
+            ignored.push(config_dir.join(name));
+        }
+        let mut trusted = work.path().as_os_str().to_owned();
+        if let Some(other) = env::var_os("MISE_TRUSTED_CONFIG_PATHS").filter(|p| !p.is_empty()) {
+            trusted.push(":");
+            trusted.push(other);
+        }
+        let mut installer = Installer {
+            root,
+            plan: &plan,
+            work,
+            downloads: None,
+            machine,
+            platform,
+            other,
+            channel,
+            config_dir,
+            ignored,
+            trusted,
+            manifest,
+            receipt: String::new(),
+            programs,
+            selected: Vec::new(),
+            verified: BTreeMap::new(),
+        };
+        asset_identity::run_transaction(&steps(), &mut installer)?;
+        Ok(())
+    }
+}

@@ -908,6 +908,31 @@
       }
     },
     {
+      "path": "crates/distribution/src/mise_install.rs",
+      "owner": "distribution",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/distribution/src/asset_identity.rs",
+            "operation": "verify.distribution-asset-identity"
+          },
+          {
+            "path": "crates/distribution-tests/tests/asset_identity.rs",
+            "operation": "verify.distribution-asset-identity-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/distribution/src/staging.rs",
       "owner": "distribution",
       "surface": "product",
