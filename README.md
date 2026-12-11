@@ -20,7 +20,7 @@
 
 原生 adopt/install 共用宿主安装锁。安装中断后可用同一版本重试。准备中的下载位于 `.chrono-harness/distribution-work/` 的专用目录，宿主的维护执行者可调用 `chrono-distribution maintain --host-root . --keep-seconds 86400`，单位为秒。需要保留的原件应在窗口内转存，读取期间可对专用目录持共享锁。命令在 stdout 返回本轮清理的目录数。发布中断或替换失败时应先检查原有目的地和恢复目录中的备份。旧版本留下的锁与未登记的目录需要按其原操作核实归属。
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list distribution` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list distribution` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 独立 GitHub Release 使用 mise HTTP pin 时，运行 `chrono-distribution install-http --host-root . --pin PATH --repository OWNER/REPO --program NAME --reserved DIR`。平台的可执行文件名采用 `NAME-linux-x86_64`、`NAME-linux-aarch64`、`NAME-macos-x86_64` 或 `NAME-macos-aarch64`。命令从固定 TOML 校验平台 URL 与预期 SHA-256，再委托 mise 安装。每次复用都从文件重新计算 SHA-256，并校验版本目录和实际文件的归属。宿主其他安装器的目录由 `--reserved` 提供。无此平台资产时返回 `installed: false`。
 
