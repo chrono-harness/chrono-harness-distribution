@@ -32,7 +32,7 @@
 
 Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。PATH 相对于宿主，列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。
 
-入口仓的安装请求选择 `"selection": "host-receipt"` 和 `"bind_registered": true`。此模式使用请求中固定的选版器及其两平台摘要，按 `--page-state` 读取 GitHub 的分页响应，再用 `--fresh-mise-tool` 生成配方。宿主的 `mise config get` 提供实际版本与校验和。安装和校验完成后先发布 `versions.toml`，再创建 `.chrono-harness/bin`、读取 `.chrono-harness/config.json` 的 `tools`，按登记顺序绑定程序。安装失败会保留原收据，登记失败可从已发布的新收据继续排查。
+入口仓的安装请求选择 `"selection": "host-receipt"` 和 `"bind_registered": true`。此模式使用请求中固定的选版器及其两平台摘要，按 `--page-state` 读取 GitHub 的分页响应，再用 `--fresh-mise-tool` 生成配方。宿主的 `mise config get` 提供实际版本与校验和。安装和校验完成后先发布 `versions.toml`，再创建 `.chrono-harness/bin`、读取 `.chrono-harness/config.json` 的 `tools`，按登记顺序绑定程序。安装失败会保留原收据，登记失败可从已发布的新收据继续排查。 启动脚本通过 `CHRONO_PUBLIC_SH_ENTRY=$0` 提供本次调用路径，`mise_settings_line` 记录原脚本查询 mise 设置的行号。两者供缺少或无法执行 mise 时生成宿主原诊断。
 
 历史宿主的固定组件由当前工作流调用 `chrono-distribution install-fixed-components --action ACTION --bindings BINDINGS` 安装。ACTION 是历史宿主的 fixed-components/action.yml。文件缺席时退出 0。BINDINGS 从当前受信工作流修订读取，格式为 `{"components":[{"repository":"chrono-harness/chrono-harness-runner","program":"chrono-harness","environment":"CHRONO_CI_HARNESS_EXECUTABLE"}]}`。调用方负责绑定历史宿主提交的来源。
 

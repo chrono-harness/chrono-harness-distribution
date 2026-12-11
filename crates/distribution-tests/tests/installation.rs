@@ -2101,7 +2101,7 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::write(config.join("chrono-harness.toml"), format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{hash}\"}}\nmacos-arm64={{checksum=\"sha256:{hash}\"}}\n")).unwrap();
     save(
         &harness.join("request.json"),
-        &json!({"selection":"host-receipt","bind_registered":true,
+        &json!({"selection":"host-receipt","mise_settings_line":103,"bind_registered":true,
         "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
         "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
@@ -2124,6 +2124,42 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
         .env("CHRONO_MISE_FIXTURE", stage.path())
         .env_remove("CHRONO_TOOL_CHANNEL")
         .env("CHRONO_CI_FIXED_PINS", stage.path().join("absent"));
+    let empty = stage.path().join("empty path");
+    fs::create_dir(&empty).unwrap();
+    cmd.env("PATH", &empty)
+        .env("CHRONO_PUBLIC_SH_ENTRY", "custom/install.sh");
+    let absent = cmd.output().unwrap();
+    assert_eq!(absent.status.code(), Some(127));
+    assert!(absent.stdout.is_empty());
+    let expected = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 103: mise: command not found\n"
+    } else {
+        "custom/install.sh: 103: mise: not found\n"
+    };
+    assert_eq!(absent.stderr, expected.as_bytes());
+    fs::write(empty.join("mise"), b"not executable").unwrap();
+    let denied = cmd.output().unwrap();
+    let (code, message) = if cfg!(target_os = "macos") {
+        (
+            1,
+            format!(
+                "custom/install.sh: line 103: {}: Permission denied\n",
+                empty.join("mise").display()
+            ),
+        )
+    } else {
+        (
+            127,
+            "custom/install.sh: 103: mise: Permission denied\n".to_owned(),
+        )
+    };
+    assert_eq!(denied.status.code(), Some(code));
+    assert_eq!(denied.stderr, message.as_bytes());
+    let channel = cmd.env("CHRONO_TOOL_CHANNEL", "").output().unwrap();
+    assert_eq!(channel.status.code(), Some(1));
+    assert_eq!(channel.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
+    cmd.env_remove("CHRONO_TOOL_CHANNEL")
+        .env("PATH", stage.path());
     let failed = cmd.env("CHRONO_FAIL_MISE", "1").output().unwrap();
     assert_eq!(failed.status.code(), Some(9), "{failed:?}");
     assert_eq!(failed.stderr, b"fixture install failed\n");

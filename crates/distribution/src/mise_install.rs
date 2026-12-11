@@ -110,6 +110,12 @@ pub fn page_state(value: &str) -> (state: PageState)
     else if same_text(value, "done") { PageState::Done } else { PageState::Invalid }
 }
 
+pub fn shell_lookup_status(missing: bool, denied: bool, macos: bool) -> (code: u8)
+    ensures code == if missing || (denied && !macos) { 127u8 } else { 1u8 },
+{
+    if missing || (denied && !macos) { 127 } else { 1 }
+}
+
 /// Compare the entire registered command prefix before selecting a binding.
 pub fn registered_prefix(program: &[u8], prefix: &[u8]) -> (selected: bool)
     ensures selected == (prefix.len() <= program.len() &&
@@ -190,6 +196,7 @@ mod native {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Plan {
+        mise_settings_line: Option<u64>,
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
@@ -466,7 +473,10 @@ mod native {
         } else {
             Stdio::inherit()
         });
-        let output = command.output()?;
+        checked_output(command.output()?)
+    }
+
+    fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {
         if output.status.success() {
             Ok(output.stdout)
         } else {
@@ -523,6 +533,60 @@ mod native {
                 .env("MISE_IGNORED_CONFIG_PATHS", &self.ignored)
                 .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
             command
+        }
+        fn disabled_tools(&self) -> Result<Vec<u8>> {
+            let args = ["settings", "get", "disable_tools"];
+            if self.plan.selection != Selection::HostReceipt {
+                return checked(self.mise().args(args), true);
+            }
+            let output = Command::new("mise")
+                .args(args)
+                .current_dir(&self.root)
+                .stdin(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .output();
+            match output {
+                Ok(output) => checked_output(output),
+                Err(error) => {
+                    let missing = error.kind() == io::ErrorKind::NotFound;
+                    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+                    if !missing && !denied {
+                        return Err(error.into());
+                    }
+                    let macos = cfg!(target_os = "macos");
+                    let mut program = PathBuf::from("mise");
+                    if macos && denied {
+                        if let Some(path) = env::var_os("PATH").and_then(|path| {
+                            env::split_paths(&path)
+                                .map(|dir| dir.join("mise"))
+                                .find(|candidate| self.root.join(candidate).exists())
+                        }) {
+                            program = path;
+                        }
+                    }
+                    let reason = match (missing, macos) {
+                        (true, true) => "command not found",
+                        (true, false) => "not found",
+                        (false, _) => "Permission denied",
+                    };
+                    let mut message = format!("{}: {reason}", program.display());
+                    if let (Some(entry), Some(line)) = (
+                        env::var_os("CHRONO_PUBLIC_SH_ENTRY"),
+                        self.plan.mise_settings_line,
+                    ) {
+                        let entry = Path::new(&entry).display();
+                        message = if macos {
+                            format!("{entry}: line {line}: {message}")
+                        } else {
+                            format!("{entry}: {line}: {message}")
+                        };
+                    }
+                    Err(Failure {
+                        status: super::shell_lookup_status(missing, denied, macos),
+                        message: Some(message),
+                    })
+                }
+            }
         }
         fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
             let mut command = self.mise();
@@ -693,14 +757,7 @@ mod native {
                 None => String::new(),
             };
             fs::write(&self.manifest, &fixed_text)?;
-            let mut settings = if self.plan.selection == Selection::HostReceipt {
-                let mut command = Command::new("mise");
-                command.current_dir(&self.root);
-                command
-            } else {
-                self.mise()
-            };
-            let disabled = checked(settings.args(["settings", "get", "disable_tools"]), true)?;
+            let disabled = self.disabled_tools()?;
             let disabled = String::from_utf8(disabled).map_err(|e| e.to_string())?;
             validate_target(&self.root, self.plan.selection)?;
             let pins = self.config_dir.join("chrono-harness.toml");
