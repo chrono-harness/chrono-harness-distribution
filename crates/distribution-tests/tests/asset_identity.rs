@@ -64,9 +64,12 @@ fn action_install_selects_only_the_three_published_runner_platforms() {
     expect(action_platform("macOS","ARM64") matches ActionPlatform::MacArm64);
     expect(action_platform("macOS","X64") matches ActionPlatform::Unsupported);
     expect(action_platform("Windows","X64") matches ActionPlatform::Unsupported);
-    expect(action_output(false,true)==(false,false));
-    expect(action_output(true,false)==(false,true));
-    expect(action_output(true,true)==(true,true));
+    let missing = action_output(false,true);
+    expect(!missing.0 && !missing.1);
+    let outputs = action_output(true,false);
+    expect(!outputs.0 && outputs.1);
+    let both = action_output(true,true);
+    expect(both.0 && both.1);
 }
 
 #[cfg(not(verus_keep_ghost))]
