@@ -122,6 +122,24 @@ pub fn launcher_platform(os: &str, arch: &str) -> (platform: Option<&'static str
     else { None }
 }
 
+/// The verified installer advertises this version of the release handoff.
+pub fn native_release_protocol(bytes: &[u8]) -> (selected: bool)
+    ensures selected == (bytes@ == "launch-release-v1".spec_bytes()),
+{
+    same_adoption_contents(bytes, "launch-release-v1".as_bytes())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LaunchStep { FetchManifest, Regular, Size, Digest, Adopt, Install }
+
+pub fn native_release_steps() -> (ordered: [LaunchStep; 6])
+    ensures ordered@ == seq![LaunchStep::FetchManifest, LaunchStep::Regular, LaunchStep::Size,
+        LaunchStep::Digest, LaunchStep::Adopt, LaunchStep::Install],
+{
+    [LaunchStep::FetchManifest, LaunchStep::Regular, LaunchStep::Size, LaunchStep::Digest,
+     LaunchStep::Adopt, LaunchStep::Install]
+}
+
 /// Shell calls stop at their first error. Only the release launcher can adopt a new lock.
 pub fn launcher_steps(bound_lock: bool) -> (steps: [&'static str; 3])
     ensures if bound_lock {

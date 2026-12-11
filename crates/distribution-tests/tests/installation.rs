@@ -883,6 +883,12 @@ fn assembled_shell_installs_selected_tools_from_stdin_without_python_or_rust() {
         f.release.path().display().to_string(),
     ])
     .unwrap();
+    assert!(
+        fs::read_to_string(package.join("install.sh"))
+            .unwrap()
+            .contains(r#""$installer" launch-release-v1"#),
+        "current binary must select its native handoff"
+    );
     fs::copy(package.join("release.json"), &f.manifest).unwrap();
     let host = f.host.path().join("host's $literal with spaces");
     fs::create_dir(&host).unwrap();
