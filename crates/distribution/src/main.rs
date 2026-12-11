@@ -90,6 +90,13 @@ mod native {
         }
         if args
             .first()
+            .is_some_and(|operation| operation == "install-component-action")
+        {
+            return chrono_distribution::mise_install::run_action(&args[1..])
+                .map_err(|e| Failure::Install(e.status, e.message));
+        }
+        if args
+            .first()
             .is_some_and(|operation| operation == "install-mise")
         {
             return chrono_distribution::mise_install::run(&args[1..])

@@ -56,6 +56,20 @@ fn expect(ok: bool)
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn action_install_selects_only_the_three_published_runner_platforms() {
+    #[cfg(verus_keep_ghost)] use policy::mise_install::{action_platform,action_output};
+    #[cfg(not(verus_keep_ghost))] use chrono_distribution::mise_install::{action_platform,action_output};
+    expect(policy::same_text(action_platform("Linux","X64").unwrap(),"linux-x64"));
+    expect(policy::same_text(action_platform("Linux","ARM64").unwrap(),"linux-arm64"));
+    expect(policy::same_text(action_platform("macOS","ARM64").unwrap(),"macos-arm64"));
+    expect(action_platform("macOS","X64").is_none());
+    expect(action_platform("Windows","X64").is_none());
+    expect(action_output(false,true)==(false,false));
+    expect(action_output(true,false)==(false,true));
+    expect(action_output(true,true)==(true,true));
+}
+
+#[test]
 fn hosted_ci_consumes_action_outputs_and_keeps_pinned_mise_fallbacks() {
     let source = deployed_ci_installer();
     for expected in [
