@@ -63,23 +63,7 @@ prepare_installer() {
     chmod 700 "$installer"
 }
 
-adopt_manifest() {
-    fetch release.json "$bootstrap_tmp/release.json"
-    verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
-    set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
-@ADOPT_SOURCE@
-    case "$replace:${tools:+supplied}" in
-@SELECTION@
-    esac
-    # Tool names were restricted to the release name alphabet; disable globbing.
-    set -f
-    for tool in $tools; do set -- "$@" --tool "$tool"; done
-    "$@"
-}
-
-install_tools() {
-    "$installer" install --host-root "$host_root"
-}
+@LEGACY_COMMANDS@
 
 fetch() {
 @FETCH_SOURCE@
