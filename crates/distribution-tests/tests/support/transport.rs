@@ -27,6 +27,59 @@ use std::{
 #[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(root) = env::var_os("COMPONENT_REPLAY_FIXTURE") {
+        let root = Path::new(&root);
+        assert_eq!(
+            &args[..5],
+            [
+                "--disable",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location"
+            ]
+        );
+        let url = &args[args.len() - 3];
+        assert_eq!(args[args.len() - 2], "--output");
+        let output = Path::new(args.last().unwrap());
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(root.join("calls"))
+                .unwrap(),
+            "{url}"
+        )
+        .unwrap();
+        if let Some(path) = url.strip_prefix("https://raw.githubusercontent.com/chrono-harness/") {
+            let fields: Vec<_> = path.split('/').collect();
+            assert_eq!(fields.len(), 3);
+            assert_eq!(fields[2], "mise.toml");
+            if fields[0] == "second" && root.join("fail-fetch").exists() {
+                process::exit(22);
+            }
+            fs::copy(root.join(fields[0]), output).unwrap();
+        } else {
+            assert_eq!(&args[5..7], ["--header", "Cache-Control: no-cache"]);
+            let name = output.file_name().unwrap().to_str().unwrap();
+            let repository = if name == "helper" { "first" } else { name };
+            assert_eq!(
+                url,
+                &format!(
+                    "https://github.com/chrono-harness/{repository}/releases/download/v1/{name}?request={}",
+                    output
+                        .parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                )
+            );
+            fs::write(output, name).unwrap();
+        }
+        return;
+    }
     if let Some(log) = env::var_os("CHRONO_ACTION_CURL_LOG") {
         assert_eq!(
             &args[..7],
