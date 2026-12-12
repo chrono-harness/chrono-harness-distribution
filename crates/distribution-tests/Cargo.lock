@@ -87,6 +87,7 @@ version = "0.1.11"
 dependencies = [
  "digest-io",
  "hex",
+ "libc",
  "object",
  "rustix",
  "serde",
@@ -105,6 +106,7 @@ version = "0.1.0"
 dependencies = [
  "chrono-distribution",
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

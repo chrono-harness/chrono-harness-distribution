@@ -87,6 +87,7 @@ version = "0.1.11"
 dependencies = [
  "digest-io",
  "hex",
+ "libc",
  "object",
  "rustix",
  "serde",

@@ -376,6 +376,18 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             std::os::unix::fs::symlink(from, to).unwrap();
         }
         ("mise", ["settings", "get", "disable_tools"]) => {
+            if let Ok(value) = env::var("FIXTURE_INTERRUPT_INSTALL") {
+                let signal = match value.as_str() {
+                    "HUP" => libc::SIGHUP,
+                    "INT" => libc::SIGINT,
+                    "TERM" => libc::SIGTERM,
+                    _ => panic!("unexpected fixture signal"),
+                };
+                // The fixture is the direct child that the installer is waiting for.
+                unsafe {
+                    assert_eq!(libc::kill(libc::getppid(), signal), 0);
+                }
+            }
             println!(
                 "{}",
                 env::var("FIXTURE_DISABLED").unwrap_or_else(|_| "[]".into())

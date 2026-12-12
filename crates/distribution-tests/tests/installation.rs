@@ -2212,6 +2212,27 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(channel.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
     cmd.env_remove("CHRONO_TOOL_CHANNEL")
         .env("PATH", stage.path());
+    for signal in ["HUP", "INT", "TERM"] {
+        let interrupted = cmd
+            .env("FIXTURE_INTERRUPT_INSTALL", signal)
+            .output()
+            .unwrap();
+        assert_eq!(
+            interrupted.status.code(),
+            Some(1),
+            "{signal}: {interrupted:?}"
+        );
+        assert!(interrupted.stdout.is_empty() && interrupted.stderr.is_empty());
+        assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+        assert!(fs::read_dir(&config).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".chrono-install.")
+        }));
+    }
+    cmd.env_remove("FIXTURE_INTERRUPT_INSTALL");
     let missing_command = |name: &str, line| {
         if cfg!(target_os = "macos") {
             format!("custom/install.sh: line {line}: {name}: command not found\n")

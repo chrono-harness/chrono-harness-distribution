@@ -6,6 +6,7 @@ publish = false
 autotests = false
 
 [dependencies]
+libc = "0.2"
 verus_builtin_macros = "=0.0.0-2026-12-06-0432"
 shlex = "=2.0.1"
 tempfile = "3"
