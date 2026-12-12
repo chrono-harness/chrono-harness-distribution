@@ -55,7 +55,7 @@ fn main() {
     fs::create_dir(&parent).unwrap();
     let mut failures = 0;
     {
-        let kind = "distribution";
+        let kind = "runner";
         let registered = false;
         let host = dir.join(kind);
         let helpers = host.join("path");
@@ -148,6 +148,7 @@ fn main() {
             ("dynamic success", "", "stable", false, false),
             ("download rejected", "curl", "preview", false, false),
             ("fixed receipt", "", "", true, false),
+            ("missing fixed file", "missing-fixed-input", "", true, false),
             ("link refused", "ln", "", false, false),
             ("missing cat on binding", "-cat", "", false, false),
             ("missing fixed cat", "-cat", "", true, false),
@@ -194,7 +195,8 @@ fn main() {
                     cmd.env("CHRONO_TOOL_CHANNEL", channel);
                 }
                 if fixed {
-                    cmd.env("CHRONO_CI_FIXED_PINS", host.join("pins"));
+                    let name = if fail == "missing-fixed-input" { "missing" } else { "pins" };
+                    cmd.env("CHRONO_CI_FIXED_PINS", host.join(name));
                 }
                 let output = cmd.output().unwrap();
                 let mut temp_files = BTreeMap::new();
@@ -223,7 +225,7 @@ fn main() {
             );
             count += 1;
         }
-        assert_eq!(count, 21);
+        assert_eq!(count, 22);
     }
     assert_eq!(failures, 0, "differential cases");
 }
