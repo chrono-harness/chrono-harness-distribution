@@ -1505,6 +1505,24 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
 }
 
 #[cfg(test)]
+fn host_utility_fixtures(directory: &Path) {
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    for name in [
+        "uname",
+        "mktemp",
+        "rm",
+        "mkdir",
+        "chmod",
+        "mv",
+        "ln",
+        "sha256sum",
+        "cat",
+    ] {
+        symlink(fixture, directory.join(name)).unwrap();
+    }
+}
+
+#[cfg(test)]
 #[test]
 fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     let stage = tempdir().unwrap();
@@ -1644,6 +1662,7 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     );
     assert!(calls.iter().all(|(name, _)| name == "mise"));
     assert!(!receipt.exists());
+    host_utility_fixtures(stage.path());
     plan["selection"] = json!("host-receipt");
     save(&request, &plan);
     let (pages, _) = run(
@@ -2101,7 +2120,7 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::write(config.join("chrono-harness.toml"), format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{hash}\"}}\nmacos-arm64={{checksum=\"sha256:{hash}\"}}\n")).unwrap();
     save(
         &harness.join("request.json"),
-        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"bind_registered":true,
+        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"command_lines":{"platform":86,"work":93,"channel":11,"download_seed":161,"digest_shasum":89,"verified_path":70},"bind_registered":true,
         "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
         "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
@@ -2128,6 +2147,39 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::create_dir(&empty).unwrap();
     cmd.env("PATH", &empty)
         .env("CHRONO_PUBLIC_SH_ENTRY", "custom/install.sh");
+    let unsupported = cmd.output().unwrap();
+    assert_eq!(unsupported.status.code(), Some(1));
+    let uname = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 86: uname: command not found\n"
+    } else {
+        "custom/install.sh: 86: uname: not found\n"
+    };
+    assert_eq!(
+        unsupported.stderr,
+        format!("{uname}{uname}Unsupported installation platform.\n").as_bytes()
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    symlink(fixture, empty.join("uname")).unwrap();
+    let missing_temp = cmd.output().unwrap();
+    assert_eq!(missing_temp.status.code(), Some(127));
+    let mktemp = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 93: mktemp: command not found\n"
+    } else {
+        "custom/install.sh: 93: mktemp: not found\n"
+    };
+    assert_eq!(missing_temp.stderr, mktemp.as_bytes());
+    fs::remove_file(empty.join("uname")).unwrap();
+    host_utility_fixtures(&empty);
+    host_utility_fixtures(stage.path());
+    let temp_error = cmd.env("FIXTURE_MKTEMP_ERROR", "1").output().unwrap();
+    assert_eq!(temp_error.status.code(), Some(12));
+    assert_eq!(temp_error.stderr, b"mktemp fixture failure\n");
+    cmd.env_remove("FIXTURE_MKTEMP_ERROR");
+    let unknown = cmd.env("FIXTURE_UNAME_M", "other").output().unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(unknown.stderr, b"Unsupported installation platform.\n");
+    cmd.env_remove("FIXTURE_UNAME_M");
     let absent = cmd.output().unwrap();
     assert_eq!(absent.status.code(), Some(127));
     assert!(absent.stdout.is_empty());
@@ -2160,6 +2212,31 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(channel.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
     cmd.env_remove("CHRONO_TOOL_CHANNEL")
         .env("PATH", stage.path());
+    let missing_command = |name: &str, line| {
+        if cfg!(target_os = "macos") {
+            format!("custom/install.sh: line {line}: {name}: command not found\n")
+        } else {
+            format!("custom/install.sh: {line}: {name}: not found\n")
+        }
+    };
+    let exact = cmd.env("CHRONO_TOOL_CHANNEL", "v1.2.3").output().unwrap();
+    assert_eq!(exact.status.code(), Some(1));
+    assert_eq!(
+        exact.stderr,
+        (missing_command("grep", 11)
+            + "CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.\n")
+            .as_bytes()
+    );
+    let no_curl = cmd.env("CHRONO_TOOL_CHANNEL", "stable").output().unwrap();
+    assert_eq!(no_curl.status.code(), Some(127));
+    assert_eq!(no_curl.stderr, missing_command("curl", 161).as_bytes());
+    cmd.env_remove("CHRONO_TOOL_CHANNEL");
+    fs::remove_file(stage.path().join("sha256sum")).unwrap();
+    let no_digest = cmd.output().unwrap();
+    assert_eq!(no_digest.status.code(), Some(127));
+    assert_eq!(no_digest.stderr, missing_command("shasum", 89).as_bytes());
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    symlink(fixture, stage.path().join("shasum")).unwrap();
     let failed = cmd.env("CHRONO_FAIL_MISE", "1").output().unwrap();
     assert_eq!(failed.status.code(), Some(9), "{failed:?}");
     assert_eq!(failed.stderr, b"fixture install failed\n");
@@ -2203,6 +2280,13 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
         &registry,
         &json!({"tools":[{"program":".chrono-harness/bin/fixture"},{"program":".chrono-harness/bin/nested/invalid"}]}),
     );
+    fs::remove_file(stage.path().join("cat")).unwrap();
+    let no_cat = cmd.output().unwrap();
+    assert_eq!(no_cat.status.code(), Some(127));
+    assert_eq!(no_cat.stderr, missing_command("cat", 70).as_bytes());
+    assert!(!receipt.exists());
+    assert!(!harness.join("bin/fixture").exists());
+    symlink(fixture, stage.path().join("cat")).unwrap();
     let invalid = cmd.output().unwrap();
     assert_eq!(invalid.status.code(), Some(1));
     assert_eq!(
