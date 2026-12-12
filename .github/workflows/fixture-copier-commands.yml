@@ -1,7 +1,7 @@
-name: Cost and mixed checkout installation
+name: Filemap and routes checkout installation
 on:
   push:
-    branches: [fixture/229-rendered-installers]
+    branches: [fixture/164-filemap-routes-developer-install]
 permissions:
   contents: read
 jobs:
@@ -11,16 +11,16 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-judge-cost
-            name: judge-cost
-            head: 402ce7b10dcadc23045a24232294b0551f2c8e02
-            base: d730bd06389abeb100c762121ed0b7488d02a329
-            program: chrono-judge-cost
-          - repository: chrono-harness/chrono-harness-judge-mixed
-            name: judge-mixed
-            head: 62fac7c0304f285466dbb9b938b8496a4e46c6ae
-            base: afb1e0769774fd6c4a4c60479afa2497c404f48c
-            program: chrono-judge-mixed
+          - repository: chrono-harness/chrono-harness-judge-filemap
+            name: judge-filemap
+            head: 0770cc36dfaf15c5e0b35ef2db22da54b1ff31c1
+            base: 54acafbc860fe5c6ef10537718789b4a3a432515
+            program: chrono-judge-filemap
+          - repository: chrono-harness/chrono-harness-judge-routes
+            name: judge-routes
+            head: 4d560d775fefc9fb490a66a12552a07da16cd65e
+            base: ed9ece8a76b5a69130ac68a45b8ae5f198203286
+            program: chrono-judge-routes
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
