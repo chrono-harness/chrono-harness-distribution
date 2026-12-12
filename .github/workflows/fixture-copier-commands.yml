@@ -1,4 +1,4 @@
-name: Fixed tool selections in Diagnostics and Inputs
+name: Current Distribution and Runner checkout installation
 on:
   push:
     branches: [fixture/229-rendered-installers]
@@ -11,14 +11,14 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-diagnostics
-            name: diagnostics
-            head: 37267b51f53489afed46b37e6266f650c7e516ae
-            base: f12f3c854515cc9050f1f529bfb76f5f83aea8be
-          - repository: chrono-harness/chrono-harness-inputs
-            name: inputs
-            head: 48e1ca4b4e253645a91d766199c75ebf80cee004
-            base: e9892ab4b19c9fa36716159a35cb7ccad79fd50e
+          - repository: chrono-harness/chrono-harness-distribution
+            name: distribution
+            head: 5f0200ad91d18461e0903b502991834b16c8596d
+            base: 66613b1e4ac621af63ed993f5b95c9b2146c049e
+          - repository: chrono-harness/chrono-harness-runner
+            name: runner
+            head: 3cc2eb287efb2982ea6554170ab8486cdafc6f44
+            base: 23237743e79d2f2f5b9945b30614a7cac583af10
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -78,4 +78,4 @@ jobs:
           else
             test ! -e "$receipt"
           fi
-          mise exec -- "${{ matrix.host.name == 'diagnostics' && 'chrono-diagnostics' || 'chrono-inputs' }}" --version
+          mise exec -- "${{ matrix.host.name == 'distribution' && 'chrono-distribution' || 'chrono-harness' }}" --version
