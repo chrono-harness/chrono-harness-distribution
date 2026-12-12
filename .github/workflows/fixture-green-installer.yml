@@ -1,7 +1,7 @@
-name: Compare both released green template installers
+name: Replay real green commands with the published installer
 on:
   push:
-    branches: [fixture/146-green-template-installer]
+    branches: [fixture/218-v0.1.11-green-install]
 permissions:
   contents: read
 jobs:
@@ -26,15 +26,23 @@ jobs:
           ref: 0d3543125f747c8df00d2cda10e8dd3396015465
           path: template-main
           persist-credentials: false
-      - name: Build the candidate installer and replay both original public commands
+      - name: Replay the published installer through both real template launchers
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           rustup toolchain install 1.95.0 --profile minimal --no-self-update
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo +1.95.0 build --release --locked --manifest-path crates/distribution/Cargo.toml
+          case "$RUNNER_OS" in
+            Linux) asset=chrono-distribution-linux-x86_64; expected=5d578deddc9ac04503a4cd768d69d9abd29492bd9d947d67b20f98eb7ec0a8f0 ;;
+            macOS) asset=chrono-distribution-macos-aarch64; expected=4d0b97e308c75086ed9062a87fc68dbd699209a0d62515bcb3668a21ceb27f1c ;;
+          esac
+          gh release download v0.1.11 --repo chrono-harness/chrono-harness-distribution --pattern "$asset" --dir "$RUNNER_TEMP"
+          echo "$expected  $RUNNER_TEMP/$asset" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/$asset"
           rustc +1.95.0 --edition 2021 fixture/146/tool.rs -o "$RUNNER_TEMP/mock"
           rustc +1.95.0 --edition 2021 fixture/146/compare.rs -o "$RUNNER_TEMP/compare"
-          "$RUNNER_TEMP/compare" "$RUNNER_TEMP/target/release/chrono-distribution" "$RUNNER_TEMP/mock" template-dev template-main "$RUNNER_TEMP/green" > "$RUNNER_TEMP/result.txt" 2> "$RUNNER_TEMP/differences.txt"
+          "$RUNNER_TEMP/compare" "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/mock" template-dev template-main "$RUNNER_TEMP/green" fixture/146/adopters > "$RUNNER_TEMP/result.txt" 2> "$RUNNER_TEMP/differences.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

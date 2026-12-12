@@ -52,9 +52,12 @@ fn clear_dir(p: &Path) {
 }
 fn main() {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [binary, mock, dev, main, dir] = &args[..] else {
-        panic!("expected binary, mock, two original green template checkouts, and scratch")
+    let [binary, mock, dev, main, dir, adopters] = &args[..] else {
+        panic!(
+            "expected released installer, mock, original dev/main trees, scratch and adopter files"
+        )
     };
+    let adopters = adopters.canonicalize().unwrap();
     let binary = binary.canonicalize().unwrap();
     let mock = mock.canonicalize().unwrap();
     fs::create_dir(dir).unwrap();
@@ -241,10 +244,27 @@ fn main() {
         );
         fs::write(harness.join("request.json"), &plan).unwrap();
         fs::write(dir.join(format!("{kind}-request.json")), &plan).unwrap();
-        symlink(&binary, harness.join("chrono-distribution")).unwrap();
-        let launch="#!/bin/sh\nCHRONO_PUBLIC_SH_ENTRY=$0 exec .chrono-harness/chrono-distribution install-mise --host-root . --request .chrono-harness/request.json\n";
+        let dest = harness.join("installer");
+        let os = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        fs::create_dir_all(dest.join(os)).unwrap();
+        let expected_request = adopters.join(kind).join("request.json");
+
+        fs::copy(expected_request, dest.join("request.json")).unwrap();
+        symlink(&binary, dest.join(os).join("chrono-distribution")).unwrap();
+        let launch = fs::read_to_string(adopters.join(kind).join("install-tools.sh")).unwrap();
         fs::create_dir(host.join("installed")).unwrap();
-        fs::write(host.join("installed/chrono-cache"), b"fixture binary cache").unwrap();
+        for row in table.lines() {
+            let command = row.split_whitespace().next().unwrap();
+            fs::write(
+                host.join("installed").join(command),
+                format!("fixture binary {command}"),
+            )
+            .unwrap();
+        }
         fs::write(host.join("pins"), "[tools.\"http:chrono-cache\"]\n").unwrap();
         let digest = "1".repeat(64);
         let mut count = 0;
@@ -257,6 +277,7 @@ fn main() {
             ("unsafe", "", "a/b", false, false),
             ("empty path", "empty-path", "stable", false, false),
             ("all disabled", "disabled", "", false, false),
+            ("all 21 enabled", "all-enabled", "", false, false),
             ("previous receipt", "", "", false, true),
             ("fixed CI ignored", "", "", true, false),
             ("config first failure", "config", "", false, true),
@@ -302,6 +323,8 @@ fn main() {
                         "[{}]",
                         if fail == "disabled" {
                             all_disabled
+                        } else if fail == "all-enabled" {
+                            String::new()
                         } else {
                             disabled.join(",")
                         }
@@ -342,9 +365,16 @@ fn main() {
                 })
             };
             let a = replay(&old);
-            let b = replay(launch);
+            let b = replay(&launch);
             if let Some(missing) = fail.strip_prefix('-') {
                 symlink(&mock, helpers.join(missing)).unwrap();
+            }
+            if fail == "all-enabled" {
+                assert!(a.0.status.success(), "original {kind} full installation");
+                for row in table.lines() {
+                    let command = row.split_whitespace().next().unwrap();
+                    assert!(a.1.contains(command), "missing {command} in {kind}");
+                }
             }
             if a != b {
                 for key in a.2.keys().chain(b.2.keys()) {
@@ -368,7 +398,7 @@ fn main() {
             );
             count += 1;
         }
-        assert_eq!(count, 24);
+        assert_eq!(count, 25);
     }
     assert_eq!(failures, 0, "differential cases");
 }
