@@ -108,5 +108,5 @@ tool_versions:
     chrono-judge-registration: v0.1.43
     chrono-judge-routes: v0.1.14
     chrono-judge-workflow: v0.1.16
-    chrono-pr: v0.1.30
+    chrono-pr: v0.1.31
     chrono-worktree: v0.1.27
