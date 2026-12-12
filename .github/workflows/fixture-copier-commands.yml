@@ -92,16 +92,4 @@ jobs:
             'Darwin arm64') suffix=macos-arm64 ;;
             'Linux x86_64') suffix=linux-x64 ;;
           esac
-          python3 - "$executable" "${{ matrix.host.program }}" "$suffix" <<'PYINSTALL'
-          import hashlib, pathlib, sys, tomllib
-          p=pathlib.Path(sys.argv[1]); tool=sys.argv[2]; arch=sys.argv[3]
-          version=p.parent.name
-          configured=tomllib.loads(pathlib.Path(".config/mise/conf.d/chrono-harness.toml").read_text())["tools"]["http:"+tool]
-          receipt=pathlib.Path(".chrono-harness/state/tool-selection/versions.toml")
-          selected=tomllib.loads(receipt.read_text()).get(tool) if receipt.exists() else None
-          expected=selected[1 if arch=="linux-x64" else 2] if selected else configured["platforms"][arch]["checksum"]
-          assert version == (selected[0] if selected else configured["version"]), (version, selected, configured)
-          actual="sha256:"+hashlib.sha256(p.read_bytes()).hexdigest()
-          assert actual == expected, (p,expected,actual)
-          print(f"{tool} {version} {arch} {actual}")
-          PYINSTALL
+          cargo +1.95.0 run --locked --quiet --manifest-path "$GITHUB_WORKSPACE/fixture/164/Cargo.toml" -- "$executable" "${{ matrix.host.program }}" "$suffix"
