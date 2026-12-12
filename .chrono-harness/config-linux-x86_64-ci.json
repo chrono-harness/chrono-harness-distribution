@@ -143,13 +143,13 @@
         "id": "chrono-worktree",
         "location": ".chrono-harness/bin/chrono-worktree",
         "presence": "present",
-        "sha256": "0f04a8c043a481bdea991676fe9d3ea6fba281169f0924432c3b0261d9141b72"
+        "sha256": "75bb7c95c640d9784474e8cfe1b8deb630a911f1e2ddaf5cb819cf0c9addae2a"
       },
       {
         "id": "chrono-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "0bf060c7fffcfc875110a2f86154c40e2101849f6fcbfbab8e449344abdb8c47"
+        "sha256": "96c22f7ef9046223fc8221a2ca97692325daba4d69183af1a5fc4d040bacd60f"
       },
       {
         "id": "chrono-diagnostics",
@@ -247,7 +247,7 @@
         "id": "chrono-host-bootstrap",
         "location": ".chrono-harness/bin/chrono-host-bootstrap",
         "presence": "present",
-        "sha256": "30476240053b372f5c35fdc780b0ee589430ed3a81f2df4a429734b75c0746f3"
+        "sha256": "94b3027f40f565467307acf2b90222d292630ee58bf8edf1e37a6ee5ad879a5a"
       },
       {
         "id": "rust-cargo",
@@ -1124,7 +1124,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-worktree 0.1.25"
+      "expected_version": "chrono-worktree 0.1.27"
     },
     {
       "id": "chrono-inputs",
@@ -1133,7 +1133,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.11"
+      "expected_version": "chrono-inputs 0.1.17"
     },
     {
       "id": "chrono-diagnostics",
@@ -1187,7 +1187,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-host-bootstrap 0.1.14"
+      "expected_version": "chrono-host-bootstrap 0.1.19"
     },
     {
       "id": "cargo",

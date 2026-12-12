@@ -143,13 +143,13 @@
         "id": "chrono-worktree",
         "location": ".chrono-harness/bin/chrono-worktree",
         "presence": "present",
-        "sha256": "c1ffaf9b8dc45a594209bc5920a4d06b39728a9a0bbb919c4b6763e456bdc0ac"
+        "sha256": "9fe2f596811d1f6974e9edf0cbaafc894ae5a07edeab20992b397468919063d2"
       },
       {
         "id": "chrono-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "d5f8274ef622fded3c342368204b5e36641ac6e3a655c1e8d66f04899fb1cd63"
+        "sha256": "4082c807b04de957e410b31bd87d166c0e9317ac5b408363e75f60019e993f1a"
       },
       {
         "id": "chrono-diagnostics",
@@ -247,7 +247,7 @@
         "id": "chrono-host-bootstrap",
         "location": ".chrono-harness/bin/chrono-host-bootstrap",
         "presence": "present",
-        "sha256": "3abc37737e0c3245281666f306367c47e24a62dd7a450311ab505589a4ddd6a9"
+        "sha256": "7ab746394d1c759cb43572ecd24e0a7f5cbff1ecd3d1ace5921598b2bc9c100b"
       },
       {
         "id": "sdk-usr-lib-libsystem-tbd",
@@ -1290,7 +1290,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-worktree 0.1.25"
+      "expected_version": "chrono-worktree 0.1.27"
     },
     {
       "id": "chrono-inputs",
@@ -1299,7 +1299,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.11"
+      "expected_version": "chrono-inputs 0.1.17"
     },
     {
       "id": "chrono-diagnostics",
@@ -1353,7 +1353,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-host-bootstrap 0.1.14"
+      "expected_version": "chrono-host-bootstrap 0.1.19"
     },
     {
       "id": "cargo",
