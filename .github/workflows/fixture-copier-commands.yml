@@ -1,4 +1,4 @@
-name: Current Distribution and Runner checkout installation
+name: Registration and test-git checkout installation
 on:
   push:
     branches: [fixture/229-rendered-installers]
@@ -11,14 +11,16 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-distribution
-            name: distribution
-            head: 5f0200ad91d18461e0903b502991834b16c8596d
-            base: 66613b1e4ac621af63ed993f5b95c9b2146c049e
-          - repository: chrono-harness/chrono-harness-runner
-            name: runner
-            head: 3cc2eb287efb2982ea6554170ab8486cdafc6f44
-            base: 23237743e79d2f2f5b9945b30614a7cac583af10
+          - repository: chrono-harness/chrono-harness-judge-registration
+            name: judge-registration
+            head: 43ff79aa98fa785141d194478c2ffa37334225da
+            base: d9a717999660e8621a31132be8e5aba800bfbcfa
+            program: chrono-judge-registration
+          - repository: chrono-harness/chrono-harness-test-git
+            name: test-git
+            head: 7653206b2da44eeef10c9f0940b9cc796342b74f
+            base: 21f17f07b326f8d4235e0e42ea60bfec8fce097b
+            program: chrono-test-git
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -78,4 +80,4 @@ jobs:
           else
             test ! -e "$receipt"
           fi
-          mise exec -- "${{ matrix.host.name == 'distribution' && 'chrono-distribution' || 'chrono-harness' }}" --version
+          mise exec -- "${{ matrix.host.program }}" --version
