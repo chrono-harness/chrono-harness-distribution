@@ -28,7 +28,7 @@
     {
       "command": "chrono-host-bootstrap",
       "repository": "chrono-harness/chrono-harness-host-bootstrap",
-      "selector": "v0.1.25"
+      "selector": "v0.1.26"
     },
     {
       "command": "chrono-host-release",
