@@ -1644,6 +1644,51 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     );
     assert!(calls.iter().all(|(name, _)| name == "mise"));
     assert!(!receipt.exists());
+    plan["selection"] = json!("host-receipt");
+    save(&request, &plan);
+    let (pages, _) = run(
+        &[
+            ("GITHUB_TOKEN", "fixture-token"),
+            ("CHRONO_CI_FIXED_PINS", "missing-file"),
+        ],
+        0,
+    );
+    assert_eq!(
+        pages
+            .iter()
+            .filter(|(_, args)| args.iter().any(|s| s == "--page-state"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        pages
+            .iter()
+            .filter(|(_, args)| args.iter().any(|s| s == "--fresh-mise-tool"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(&receipt).unwrap(),
+        record("fixture", "1.2.3") + &record("profile", "2.1.0-alpha.1")
+    );
+    let prior = fs::read(&receipt).unwrap();
+    for (fault, expected, error) in [
+        (
+            "FIXTURE_API_ERROR",
+            22,
+            "curl fixture failed\nFailed to read releases for example/project (page 1).\n",
+        ),
+        (
+            "FIXTURE_PAGE_STATE",
+            1,
+            "Unexpected release page state: invalid\n",
+        ),
+        ("FIXTURE_CONFIG_ERROR", 13, "config read failed\n"),
+    ] {
+        let (_, stderr) = run(&[(fault, "invalid"), ("GITHUB_TOKEN", "")], expected);
+        assert_eq!(stderr, error.as_bytes());
+        assert_eq!(fs::read(&receipt).unwrap(), prior);
+    }
     plan["selection"] = json!("mise-overlay");
     save(&request, &plan);
     run(&[("CHRONO_TOOL_CHANNEL", "stable")], 0);
@@ -2036,4 +2081,133 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_publication() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join("host");
+    let harness = root.join(".chrono-harness");
+    let config = root.join(".config/mise/conf.d");
+    let selection = harness.join("state/tool-selection");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&selection).unwrap();
+    let receipt = selection.join("versions.toml");
+    fs::write(&receipt, b"previous receipt").unwrap();
+    let binary = stage.path().join("fixture");
+    fs::write(&binary, b"verified").unwrap();
+    let hash = hex::encode(Sha256::digest(b"verified"));
+    fs::write(config.join("chrono-harness.toml"), format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{hash}\"}}\nmacos-arm64={{checksum=\"sha256:{hash}\"}}\n")).unwrap();
+    save(
+        &harness.join("request.json"),
+        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"bind_registered":true,
+        "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
+        "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
+    );
+    let registry = harness.join("config.json");
+    fs::write(
+        &registry,
+        "{\n  \"schema\": \"chrono-git-configs/v1\",\n  \"tools\": null\n}\n",
+    )
+    .unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        stage.path().join("mise"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-mise", "--host-root"])
+        .arg(&root)
+        .args(["--request", ".chrono-harness/request.json"])
+        .env("PATH", stage.path())
+        .env("CHRONO_MISE_FIXTURE", stage.path())
+        .env_remove("CHRONO_TOOL_CHANNEL")
+        .env("CHRONO_CI_FIXED_PINS", stage.path().join("absent"));
+    let empty = stage.path().join("empty path");
+    fs::create_dir(&empty).unwrap();
+    cmd.env("PATH", &empty)
+        .env("CHRONO_PUBLIC_SH_ENTRY", "custom/install.sh");
+    let absent = cmd.output().unwrap();
+    assert_eq!(absent.status.code(), Some(127));
+    assert!(absent.stdout.is_empty());
+    let expected = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 103: mise: command not found\n"
+    } else {
+        "custom/install.sh: 103: mise: not found\n"
+    };
+    assert_eq!(absent.stderr, expected.as_bytes());
+    fs::write(empty.join("mise"), b"not executable").unwrap();
+    let denied = cmd.output().unwrap();
+    let (code, message) = if cfg!(target_os = "macos") {
+        (
+            1,
+            format!(
+                "custom/install.sh: line 103: {}: Permission denied\n",
+                empty.join("mise").display()
+            ),
+        )
+    } else {
+        (
+            127,
+            "custom/install.sh: 103: mise: Permission denied\n".to_owned(),
+        )
+    };
+    assert_eq!(denied.status.code(), Some(code));
+    assert_eq!(denied.stderr, message.as_bytes());
+    let channel = cmd.env("CHRONO_TOOL_CHANNEL", "").output().unwrap();
+    assert_eq!(channel.status.code(), Some(1));
+    assert_eq!(channel.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
+    cmd.env_remove("CHRONO_TOOL_CHANNEL")
+        .env("PATH", stage.path());
+    let failed = cmd.env("CHRONO_FAIL_MISE", "1").output().unwrap();
+    assert_eq!(failed.status.code(), Some(9), "{failed:?}");
+    assert_eq!(failed.stderr, b"fixture install failed\n");
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    assert!(!harness.join("bin").exists());
+    let missing_jq = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
+    assert_eq!(missing_jq.status.code(), Some(127));
+    assert!(missing_jq.stdout.is_empty());
+    let expected = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 263: jq: command not found\n"
+    } else {
+        "custom/install.sh: 263: jq: not found\n"
+    };
+    assert_eq!(missing_jq.stderr, expected.as_bytes());
+    assert!(harness.join("bin").is_dir());
+    assert!(!receipt.exists());
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        stage.path().join("jq"),
+    )
+    .unwrap();
+    let unreadable = cmd.env("FIXTURE_JQ_READ_ERROR", "1").output().unwrap();
+    assert_eq!(unreadable.status.code(), Some(2));
+    assert!(unreadable.stdout.is_empty());
+    assert_eq!(
+        unreadable.stderr,
+        b"jq: error: Could not open file .chrono-harness/config.json: No such file or directory\n"
+    );
+    assert!(!receipt.exists());
+    assert!(!harness.join("bin/fixture").exists());
+    cmd.env_remove("FIXTURE_JQ_READ_ERROR");
+    let invalid = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
+    assert_eq!(invalid.status.code(), Some(5), "{invalid:?}");
+    assert_eq!(
+        invalid.stderr,
+        b"jq: error (at .chrono-harness/config.json:4): Cannot iterate over null (null)\n"
+    );
+    assert!(harness.join("bin").is_dir());
+    assert!(!receipt.exists());
+    save(
+        &registry,
+        &json!({"tools":[{"program":".chrono-harness/bin/fixture"},{"program":".chrono-harness/bin/nested/invalid"}]}),
+    );
+    let invalid = cmd.output().unwrap();
+    assert_eq!(invalid.status.code(), Some(1));
+    assert_eq!(
+        invalid.stderr,
+        b"Invalid registered executable: .chrono-harness/bin/nested/invalid\n"
+    );
+    assert_eq!(fs::read_link(harness.join("bin/fixture")).unwrap(), binary);
 }

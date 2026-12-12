@@ -302,6 +302,94 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 env::var("FIXTURE_DISABLED").unwrap_or_else(|_| "[]".into())
             );
         }
+        ("jq", ["-c", "input_line_number, .tools", path]) => {
+            if env::var_os("FIXTURE_JQ_READ_ERROR").is_some() {
+                eprintln!("jq: error: Could not open file {path}: No such file or directory");
+                process::exit(2);
+            }
+            let source = fs::read_to_string(path).unwrap();
+            let data: serde_json::Value = serde_json::from_str(&source).unwrap();
+            println!("{}\n{}", source.trim_end().lines().count(), data["tools"]);
+        }
+        ("mise", ["config", "get", "--file", source, field]) => {
+            if env::var_os("FIXTURE_CONFIG_ERROR").is_some() {
+                eprintln!("config read failed");
+                process::exit(13);
+            }
+            let fields: Vec<_> = field.split('"').collect();
+            assert_eq!(fields[0], "tools.");
+            let contents = fs::read_to_string(source).unwrap();
+            let table = format!("[tools.\"{}\"]", fields[1]);
+            let recipe = contents.split_once(&table).unwrap().1;
+            let key = match fields[2] {
+                ".version" => "version=",
+                ".platforms.linux-x64.checksum" => "linux-x64={checksum=",
+                ".platforms.macos-arm64.checksum" => "macos-arm64={checksum=",
+                other => panic!("unexpected requested field {other}"),
+            };
+            let line = recipe
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .unwrap();
+            println!("{}", line.split('"').nth(1).unwrap());
+        }
+        (
+            "curl",
+            [
+                "--disable",
+                "--proto",
+                "=https",
+                "--fail",
+                "--silent",
+                "--show-error",
+                rest @ ..,
+            ],
+        ) => {
+            use std::io::Read;
+            let mut input = Vec::new();
+            io::stdin().read_to_end(&mut input).unwrap();
+            let rest = match rest {
+                ["-H", "@-", rest @ ..] => {
+                    assert_eq!(input, b"Authorization: Bearer fixture-token\n");
+                    rest
+                }
+                rest => {
+                    assert_eq!(input, b"\n");
+                    rest
+                }
+            };
+            let ["-D", headers, "-o", body, url] = rest else {
+                panic!("unexpected page request {rest:?}")
+            };
+            let page = url
+                .strip_prefix(
+                    "https://api.github.com/repos/example/project/releases?per_page=100&page=",
+                )
+                .unwrap();
+            let page: usize = page.parse().unwrap();
+            assert!((1..=2).contains(&page));
+            assert_eq!(
+                Path::new(headers).file_name().unwrap().to_str().unwrap(),
+                format!("{page:020}.headers")
+            );
+            assert_eq!(
+                Path::new(body).file_name().unwrap().to_str().unwrap(),
+                format!("{page:020}.json")
+            );
+            if env::var_os("FIXTURE_API_ERROR").is_some() {
+                eprintln!("curl fixture failed");
+                process::exit(22);
+            }
+            fs::write(headers, if page == 1 { "next" } else { "done" }).unwrap();
+            fs::write(body, b"[]").unwrap();
+        }
+        ("chrono-host-release", ["resolve-install-v1", "--page-state", headers]) => {
+            if let Ok(state) = env::var("FIXTURE_PAGE_STATE") {
+                println!("{state}");
+            } else {
+                println!("{}", fs::read_to_string(headers).unwrap());
+            }
+        }
         ("mise", ["-C", temp, "install", tools @ ..]) => {
             assert!(Path::new(temp).join("mise.toml").is_file());
             for tool in tools {
@@ -368,12 +456,19 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 selector,
                 linux,
                 mac,
-                page,
+                pages @ ..,
             ],
         ) => {
             assert_eq!(*linux, format!("{command}-linux-x86_64"));
             assert_eq!(*mac, format!("{command}-macos-aarch64"));
-            assert!(Path::new(page).ends_with("project/000001.json"));
+            match pages {
+                [page] => assert!(Path::new(page).ends_with("project/000001.json")),
+                [one, two] => {
+                    assert!(Path::new(one).ends_with("project/00000000000000000001.json"));
+                    assert!(Path::new(two).ends_with("project/00000000000000000002.json"));
+                }
+                _ => panic!("unexpected resolver inputs: {pages:?}"),
+            }
             let version = match *selector {
                 "stable" => "2.0.0",
                 "preview" => "2.1.0-alpha.1",
