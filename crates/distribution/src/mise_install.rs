@@ -130,6 +130,13 @@ pub fn resolver_flag(refresh_with_sed: bool) -> (flag: &'static str)
     if refresh_with_sed { "--mise-tool" } else { "--fresh-mise-tool" }
 }
 
+/// Some receipt-producing installations always resolve the requested channels themselves.
+pub fn accepts_ci_pins(receipt: bool, override_channel: bool, ignore_ci_pins: bool) -> (accept: bool)
+    ensures accept == (receipt && !override_channel && !ignore_ci_pins),
+{
+    receipt && !override_channel && !ignore_ci_pins
+}
+
 /// A shell host can retain its command observations independently of where the
 /// resulting selection is published.
 pub fn observe_initial_command(host_receipt: bool, declared_site: bool) -> (observe: bool)
@@ -259,6 +266,8 @@ mod native {
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
+        #[serde(default)]
+        ignore_ci_fixed_pins: bool,
         resolver: Resolver,
     }
     #[derive(Deserialize)]
@@ -1250,7 +1259,11 @@ mod native {
             Ok(())
         }
         fn resolve(&mut self) -> Result<()> {
-            let fixed = if self.plan.selection == Selection::Receipt && self.channel.is_none() {
+            let fixed = if super::accepts_ci_pins(
+                self.plan.selection == Selection::Receipt,
+                self.channel.is_some(),
+                self.plan.ignore_ci_fixed_pins,
+            ) {
                 env::var_os("CHRONO_CI_FIXED_PINS").filter(|p| !p.is_empty())
             } else {
                 None
