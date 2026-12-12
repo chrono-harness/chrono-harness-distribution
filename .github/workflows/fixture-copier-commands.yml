@@ -1,7 +1,7 @@
 name: Instructions and worktree checkout installation
 on:
   push:
-    branches: [fixture/164-instructions-worktree-developer-install]
+    branches: [fixture/167-cwd-release-commands]
 permissions:
   contents: read
 jobs:
@@ -13,12 +13,12 @@ jobs:
         host:
           - repository: chrono-harness/chrono-harness-instructions
             name: instructions
-            head: b045bcf24e8333932746d3fc24f6f70d74dfff4b
+            head: df737c398c277d35603f173e035333551ddd3f81
             base: a1876e2437841bfb237927d7ad71dd23db1e6cce
             program: chrono-instructions
           - repository: chrono-harness/chrono-harness-worktree
             name: worktree
-            head: af0e90b9f8a1c5ce91f2bff8168262f3c5ca17de
+            head: 482f62e8402d6fa0050485e5e29ea4638769a307
             base: 8dc3da4dd5b227cdd914efe2f8d23451d05a7fcb
             program: chrono-worktree
     runs-on: ${{ matrix.os }}
@@ -37,9 +37,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C component rev-parse HEAD^)" = "${{ matrix.host.base }}"
+          git -C component fetch --no-tags --depth=1 origin "${{ matrix.host.base }}"
           mkdir -p "$RUNNER_TEMP/original/.chrono-harness"
-          git -C component show HEAD^:.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
+          git -C component show "${{ matrix.host.base }}":.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
       - name: Compare the published asset through the original host command
         shell: bash
         run: |
@@ -47,7 +47,9 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal --no-self-update
           rustc +1.95.0 --edition 2021 fixture/145/tool.rs -o "$RUNNER_TEMP/mock"
           rustc +1.95.0 --edition 2021 fixture/145/component.rs -o "$RUNNER_TEMP/component"
-          "$RUNNER_TEMP/component" "$RUNNER_TEMP/mock" "$RUNNER_TEMP/original" component "$RUNNER_TEMP/replay-component" > "$RUNNER_TEMP/component.txt" 2> "$RUNNER_TEMP/component.stderr"
+          for mode in root absolute relative symlink; do
+            "$RUNNER_TEMP/component" "$RUNNER_TEMP/mock" "$RUNNER_TEMP/original" component "$RUNNER_TEMP/replay-$mode" "$mode" >> "$RUNNER_TEMP/component.txt" 2>> "$RUNNER_TEMP/component.stderr"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -81,3 +83,40 @@ jobs:
             test ! -e "$receipt"
           fi
           mise exec -- "${{ matrix.host.program }}" --version
+  arm_order:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { component: instructions, base: a1876e2437841bfb237927d7ad71dd23db1e6cce, head: df737c398c277d35603f173e035333551ddd3f81 }
+          - { component: worktree, base: 8dc3da4dd5b227cdd914efe2f8d23451d05a7fcb, head: 482f62e8402d6fa0050485e5e29ea4638769a307 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-${{ matrix.component }}
+          ref: ${{ matrix.base }}
+          path: original
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-${{ matrix.component }}
+          ref: ${{ matrix.head }}
+          path: candidate
+          persist-credentials: false
+      - name: Read the first error from both installed command paths
+        run: |
+          set -euo pipefail
+          uname -sm
+          rustc +stable --edition 2021 fixture/164/arm/order.rs -o "$RUNNER_TEMP/order"
+          "$RUNNER_TEMP/order" original candidate "$RUNNER_TEMP/empty caller" require > "$RUNNER_TEMP/order.txt"
+          git -C original diff --exit-code
+          git -C candidate diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installer-order-${{ matrix.component }}
+          path: ${{ runner.temp }}/order.txt
+          retention-days: 2

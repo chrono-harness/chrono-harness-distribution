@@ -45,8 +45,8 @@ fn clear_dir(p: &Path) {
 }
 fn main() {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [mock, source, candidate, dir] = &args[..] else {
-        panic!("expected mock, baseline, candidate and scratch")
+    let [mock, source, candidate, dir, mode] = &args[..] else {
+        panic!("expected mock, baseline, candidate, scratch and public invocation")
     };
     let mock = mock.canonicalize().unwrap();
     fs::create_dir(dir).unwrap();
@@ -117,7 +117,30 @@ fn main() {
             hashes[1]
         };
         let launch = fs::read_to_string(candidate.join(ENTRY)).unwrap();
-        let installer = harness.join("installer");
+        let (package, entry) = match mode.to_str().unwrap() {
+            "root" => (host.clone(), PathBuf::from(ENTRY)),
+            "absolute" | "relative" | "symlink" => {
+                let package = dir.join("separate package");
+                fs::create_dir_all(package.join(HARNESS)).unwrap();
+                let entry = match mode.to_str().unwrap() {
+                    "absolute" => package.join(ENTRY),
+                    "relative" => Path::new("../separate package").join(ENTRY),
+                    "symlink" => {
+                        let alias = host.join("linked command.sh");
+                        symlink(package.join(ENTRY), &alias).unwrap();
+                        alias
+                    }
+                    _ => unreachable!(),
+                };
+                // A caller is allowed to have its own independent installation request.
+                let decoy = harness.join("installer");
+                fs::create_dir(&decoy).unwrap();
+                fs::write(decoy.join("request.json"), "caller-owned data").unwrap();
+                (package, entry)
+            }
+            _ => panic!("unknown invocation"),
+        };
+        let installer = package.join(HARNESS).join("installer");
         fs::create_dir(&installer).unwrap();
         let published = candidate.join(HARNESS).join("installer");
         fs::copy(
@@ -135,7 +158,11 @@ fn main() {
         fs::write(host.join("installed/chrono-cache"), b"fixture binary cache").unwrap();
         fs::write(host.join("installed/chrono-ci"), b"fixture binary ci").unwrap();
         fs::write(host.join("installed/chrono-pr"), b"fixture binary pr").unwrap();
-        fs::write(host.join("installed/chrono-inputs"), b"fixture binary inputs").unwrap();
+        fs::write(
+            host.join("installed/chrono-inputs"),
+            b"fixture binary inputs",
+        )
+        .unwrap();
         fs::write(host.join("pins"), "[tools.\"http:chrono-cache\"]\n").unwrap();
         let digest = "1".repeat(64);
         let mut count = 0;
@@ -166,7 +193,7 @@ fn main() {
             if let Some(missing) = fail.strip_prefix('-') {
                 fs::remove_file(helpers.join(missing)).unwrap();
             }
-            let replay = |entry: &str| {
+            let replay = |script: &str| {
                 clear_dir(&parent);
                 fs::create_dir(&parent).unwrap();
                 for path in [config.clone(), harness.join("state"), harness.join("bin")] {
@@ -179,10 +206,10 @@ fn main() {
                     fs::create_dir_all(harness.join("bin")).unwrap();
                     fs::write(harness.join("bin/mise"), b"existing").unwrap();
                 }
-                fs::write(host.join(ENTRY), entry).unwrap();
+                fs::write(package.join(ENTRY), script).unwrap();
                 fs::write(host.join("trace"), "").unwrap();
                 let mut cmd = Command::new("/bin/sh");
-                cmd.arg(ENTRY)
+                cmd.arg(&entry)
                     .current_dir(&host)
                     .env("PATH", &helpers)
                     .env("TMPDIR", &parent)
@@ -196,7 +223,11 @@ fn main() {
                     cmd.env("CHRONO_TOOL_CHANNEL", channel);
                 }
                 if fixed {
-                    let name = if fail == "missing-fixed-input" { "missing" } else { "pins" };
+                    let name = if fail == "missing-fixed-input" {
+                        "missing"
+                    } else {
+                        "pins"
+                    };
                     cmd.env("CHRONO_CI_FIXED_PINS", host.join(name));
                 }
                 let output = cmd.output().unwrap();
@@ -211,6 +242,15 @@ fn main() {
             };
             let a = replay(&old);
             let b = replay(&launch);
+            if package != host {
+                assert_eq!(
+                    fs::read(harness.join("installer/request.json")).unwrap(),
+                    b"caller-owned data"
+                );
+                assert_eq!(fs::read_dir(&package).unwrap().count(), 1);
+                assert_eq!(fs::read_dir(package.join(HARNESS)).unwrap().count(), 2);
+                assert_eq!(fs::read_dir(&installer).unwrap().count(), 2);
+            }
             if let Some(missing) = fail.strip_prefix('-') {
                 symlink(&mock, helpers.join(missing)).unwrap();
             }
