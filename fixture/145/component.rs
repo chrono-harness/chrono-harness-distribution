@@ -99,7 +99,7 @@ fn main() {
         for row in table.lines() {
             let cols: Vec<_> = row.split_whitespace().collect();
             assert_eq!(cols.len(), 3);
-            if !["chrono-cache", "chrono-ci"].contains(&cols[0]) {
+            if !["chrono-cache", "chrono-ci", "chrono-pr"].contains(&cols[0]) {
                 disabled.push(format!(r#""http:{}""#, cols[0]));
             }
         }
@@ -134,6 +134,7 @@ fn main() {
         fs::create_dir(host.join("installed")).unwrap();
         fs::write(host.join("installed/chrono-cache"), b"fixture binary cache").unwrap();
         fs::write(host.join("installed/chrono-ci"), b"fixture binary ci").unwrap();
+        fs::write(host.join("installed/chrono-pr"), b"fixture binary pr").unwrap();
         fs::write(host.join("pins"), "[tools.\"http:chrono-cache\"]\n").unwrap();
         let digest = "1".repeat(64);
         let mut count = 0;

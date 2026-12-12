@@ -1,4 +1,4 @@
-name: Published installer against three Copier hosts and the Distribution checkout
+name: Published installer with the adopted chrono-pr recipe
 on:
   push:
     branches: [fixture/229-rendered-installers]
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -17,55 +17,30 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: chrono-harness/chrono-harness-copier
-          ref: 86bed8bd55ce8497ae9d56e3b6e4f828468b8d95
-          path: legacy
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: chrono-harness/chrono-harness-copier
-          ref: 4642ceb400e2938b58d2023e1aad3ab760fd782b
-          path: candidate
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 2efdaae026b7cb162434a5ce92ffcc9a6897b9cf
+          ref: 214d62084f3bbf6abe2843b3bf02016cb221c0b4
           path: component
           fetch-depth: 2
           persist-credentials: false
-      - name: Render the two actual host configurations at both revisions
+      - name: Extract the upstream host command used by the merge
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -r legacy/tests/requirements.txt
-          for revision in legacy candidate; do
-            for profile in registered simple; do
-              case "$profile" in registered) check=true ;; simple) check=false ;; esac
-              "$RUNNER_TEMP/venv/bin/copier" copy --defaults --skip-tasks --vcs-ref HEAD \
-                --data-file "$revision/.chrono-harness/template-answers.yml" -d "generate_check=$check" \
-                "$revision" "$RUNNER_TEMP/$revision-$profile"
-            done
-          done
+          test "$(git -C component rev-parse HEAD^2)" = 05d8966adcb78b98f9977eaaea6de7020fad9a0a
           mkdir -p "$RUNNER_TEMP/original/.chrono-harness"
-          git -C component show HEAD^:.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
-      - name: Compare published assets through the four original commands
+          git -C component show HEAD^2:.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
+      - name: Compare the published asset through the original Distribution command
         shell: bash
         run: |
           set -euo pipefail
           rustup toolchain install 1.95.0 --profile minimal --no-self-update
-          rustc +1.95.0 --edition 2021 fixture/145/compare.rs -o "$RUNNER_TEMP/compare"
           rustc +1.95.0 --edition 2021 fixture/145/tool.rs -o "$RUNNER_TEMP/mock"
           rustc +1.95.0 --edition 2021 fixture/145/component.rs -o "$RUNNER_TEMP/component"
-          "$RUNNER_TEMP/compare" "$RUNNER_TEMP/mock" legacy "$RUNNER_TEMP/legacy-registered" "$RUNNER_TEMP/legacy-simple" candidate "$RUNNER_TEMP/candidate-registered" "$RUNNER_TEMP/candidate-simple" "$RUNNER_TEMP/replay" > "$RUNNER_TEMP/result.txt" 2> "$RUNNER_TEMP/replay.stderr"
           "$RUNNER_TEMP/component" "$RUNNER_TEMP/mock" "$RUNNER_TEMP/original" component "$RUNNER_TEMP/replay-component" > "$RUNNER_TEMP/component.txt" 2> "$RUNNER_TEMP/component.stderr"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: copier-commands-${{ matrix.os }}
           path: |
-            ${{ runner.temp }}/result.txt
-            ${{ runner.temp }}/replay.stderr
             ${{ runner.temp }}/component.txt
             ${{ runner.temp }}/component.stderr
           retention-days: 2
