@@ -124,7 +124,7 @@
         "id": "chrono-judge-workflow",
         "location": ".chrono-harness/bin/chrono-judge-workflow",
         "presence": "present",
-        "sha256": "3b1a6c07c64ea01c7ef184d03e24b1d25916a3546d12043bb87d644687840f43"
+        "sha256": "1ee30379cff4a749e481c7289ebd8ed922917f1a97950456ecce73c2e78918dd"
       },
       {
         "id": "chrono-harness",
@@ -1096,7 +1096,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-workflow 0.1.14"
+      "expected_version": "chrono-judge-workflow 0.1.16"
     },
     {
       "id": "chrono-harness",
