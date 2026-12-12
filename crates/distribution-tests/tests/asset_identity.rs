@@ -38,14 +38,15 @@ fn deployed_ci_installer() -> &'static str {
 fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
     (include_str!("../../../.github/roadmap.cjs"),
      include_str!("../../../.github/workflows/issue-roadmap.yml"),
-     include_str!("../../../.chrono-harness/install-tools.sh"))
+     concat!(include_str!("../../../.chrono-harness/install-tools.sh"), "\0",
+             include_str!("../../../.chrono-harness/installer/request.json")))
 }
 
 fn matches_host_template(roadmap: &String, workflow: &String, installer: &String) -> (matched: bool)
-    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b"@ && installer@ == "2c5d51f3e77c8a6f91ebe155177a9cdee8a949469b9063851619428602eea216"@),
+    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b"@ && installer@ == "c0bfc0da57523889bb8165901c8c0ddfecde22371323959810e13b7c427b6fec"@),
 {
     roadmap.eq(&"42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string()) && workflow.eq(&"c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b".to_string())
-        && installer.eq(&"2c5d51f3e77c8a6f91ebe155177a9cdee8a949469b9063851619428602eea216".to_string())
+        && installer.eq(&"c0bfc0da57523889bb8165901c8c0ddfecde22371323959810e13b7c427b6fec".to_string())
 }
 
 fn expect(ok: bool)
