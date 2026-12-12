@@ -1,0 +1,73 @@
+name: Host Bootstrap developer login and CI installation
+on:
+  push:
+    branches: [fixture/182-bootstrap-gh]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 17986d9f68a1889647a2449792aa96a8dc8540e3
+          path: distribution
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-host-bootstrap
+          ref: d0e799bfa03a445395c3a9891a45dbe54789156f
+          path: component
+          persist-credentials: false
+      - name: Build the selected Distribution installer
+        working-directory: distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path crates/distribution/Cargo.toml
+          case "$RUNNER_OS" in
+            Linux) platform=linux-x86_64 ;;
+            macOS) platform=macos-aarch64 ;;
+          esac
+          install -m 755 crates/distribution/target/debug/chrono-distribution \
+            "../component/.chrono-harness/installer/chrono-distribution-$platform"
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca
+        with:
+          version: 2026.11.12
+          cache: false
+          install: false
+      - name: Install with gh only and record the selected releases
+        working-directory: component
+        env:
+          FIXTURE_LOGIN: ${{ github.token }}
+          CHRONO_TOOL_CHANNEL: stable
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_TOKEN GH_TOKEN
+          umask 077
+          export GH_CONFIG_DIR="$RUNNER_TEMP/gh-182"
+          mkdir "$GH_CONFIG_DIR"
+          trap 'rm -f "$GH_CONFIG_DIR/hosts.yml"' EXIT
+          printf 'github.com:\n    oauth_token: %s\n' "$FIXTURE_LOGIN" > "$GH_CONFIG_DIR/hosts.yml"
+          unset FIXTURE_LOGIN
+          gh auth token --hostname github.com >/dev/null
+          mise trust
+          mise run harness-setup
+          cp .chrono-harness/state/tool-selection/versions.toml "$RUNNER_TEMP/initial-receipt"
+          mise exec -- chrono-host-bootstrap --version
+      - name: Repeat with the CI credential and compare receipts
+        working-directory: component
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHRONO_TOOL_CHANNEL: stable
+        shell: bash
+        run: |
+          set -euo pipefail
+          mise run harness-setup
+          cmp "$RUNNER_TEMP/initial-receipt" .chrono-harness/state/tool-selection/versions.toml
+          mise exec -- chrono-host-bootstrap --version
