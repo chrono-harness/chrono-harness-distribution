@@ -91,6 +91,31 @@ pub fn recipe(disabled: bool, pinned: bool, fixed: bool, overridden: bool) -> (r
     else if fixed && !overridden { Recipe::FixedCi } else { Recipe::Resolve }
 }
 
+/// Choose the only point at which the host's registered programs are read.
+pub fn read_registry(enabled: bool, after_publish: bool, published: bool) -> (read: bool)
+    ensures read == (enabled && after_publish == published),
+{ enabled && after_publish == published }
+
+#[derive(Clone, Copy)]
+pub enum PageState { Next, Done, Invalid }
+
+pub fn page_state(value: &str) -> (state: PageState)
+    ensures state == if value@ == "next"@ { PageState::Next }
+        else if value@ == "done"@ { PageState::Done } else { PageState::Invalid },
+{
+    #[cfg(verus_keep_ghost)] use super::same_text;
+    #[cfg(not(verus_keep_ghost))] use crate::asset_identity::same_text;
+    proof { reveal_strlit("next"); reveal_strlit("done"); }
+    if same_text(value, "next") { PageState::Next }
+    else if same_text(value, "done") { PageState::Done } else { PageState::Invalid }
+}
+
+pub fn shell_lookup_status(missing: bool, denied: bool, macos: bool) -> (code: u8)
+    ensures code == if missing || (denied && !macos) { 127u8 } else { 1u8 },
+{
+    if missing || (denied && !macos) { 127 } else { 1 }
+}
+
 /// Compare the entire registered command prefix before selecting a binding.
 pub fn registered_prefix(program: &[u8], prefix: &[u8]) -> (selected: bool)
     ensures selected == (prefix.len() <= program.len() &&
@@ -171,6 +196,8 @@ mod native {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Plan {
+        mise_settings_line: Option<u64>,
+        registry_line: Option<u64>,
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
@@ -180,6 +207,7 @@ mod native {
     #[serde(rename_all = "kebab-case")]
     enum Selection {
         Receipt,
+        HostReceipt,
         MiseOverlay,
     }
     #[derive(Deserialize)]
@@ -330,20 +358,25 @@ mod native {
     }
 
     fn registered_programs(source: &str, selected: &str) -> Result<Vec<String>> {
-        use serde_json::Value;
         let registry: HostRegistry = serde_json::from_str(source).map_err(|e| e.to_string())?;
-        // The public entry's registry diagnostics report the line where the JSON value ends.
+        require_registered(registered_tools(
+            registry.tools,
+            selected,
+            source.trim_end().lines().count(),
+        )?)
+    }
+
+    fn registered_tools(
+        tools: Option<RegisteredTools>,
+        selected: &str,
+        line: usize,
+    ) -> Result<Vec<String>> {
+        use serde_json::Value;
         let error = |reason: String| Failure {
             status: 5,
-            message: Some(format!(
-                "jq: error (at ./{selected}:{}): {reason}",
-                source.trim_end().lines().count()
-            )),
+            message: Some(format!("jq: error (at {selected}:{line}): {reason}")),
         };
-        let entries = match registry
-            .tools
-            .unwrap_or(RegisteredTools::Other(Value::Null))
-        {
+        let entries = match tools.unwrap_or(RegisteredTools::Other(Value::Null)) {
             RegisteredTools::Array(values) => values,
             RegisteredTools::Object(fields) => fields.into_iter().map(|(_, v)| v).collect(),
             RegisteredTools::Other(value) => {
@@ -369,6 +402,10 @@ mod native {
                 names.push(program[BIN_PREFIX.len()..].to_owned());
             }
         }
+        Ok(names)
+    }
+
+    fn require_registered(names: Vec<String>) -> Result<Vec<String>> {
         if names.is_empty() {
             return Err(Failure {
                 status: 4,
@@ -432,17 +469,24 @@ mod native {
         } else {
             fs::read_to_string(root.join(selected))?
         };
-        registered_programs(&contents, selected)
+        registered_programs(&contents, &format!("./{selected}"))
     }
 
     fn checked(command: &mut Command, capture: bool) -> Result<Vec<u8>> {
-        command.stderr(Stdio::inherit()).stdin(Stdio::inherit());
+        checked_input(command, capture, Stdio::inherit())
+    }
+
+    fn checked_input(command: &mut Command, capture: bool, stdin: Stdio) -> Result<Vec<u8>> {
+        command.stderr(Stdio::inherit()).stdin(stdin);
         command.stdout(if capture {
             Stdio::piped()
         } else {
             Stdio::inherit()
         });
-        let output = command.output()?;
+        checked_output(command.output()?)
+    }
+
+    fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {
         if output.status.success() {
             Ok(output.stdout)
         } else {
@@ -500,6 +544,67 @@ mod native {
                 .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
             command
         }
+        fn disabled_tools(&self) -> Result<Vec<u8>> {
+            let args = ["settings", "get", "disable_tools"];
+            if self.plan.selection != Selection::HostReceipt {
+                return checked(self.mise().args(args), true);
+            }
+            self.host_command("mise", &args, self.plan.mise_settings_line)
+        }
+        fn host_command(
+            &self,
+            name: &str,
+            args: &[&str],
+            source_line: Option<u64>,
+        ) -> Result<Vec<u8>> {
+            let output = Command::new(name)
+                .args(args)
+                .current_dir(&self.root)
+                .stdin(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .output();
+            match output {
+                Ok(output) => checked_output(output),
+                Err(error) => {
+                    let missing = error.kind() == io::ErrorKind::NotFound;
+                    let denied = error.kind() == io::ErrorKind::PermissionDenied;
+                    if !missing && !denied {
+                        return Err(error.into());
+                    }
+                    let macos = cfg!(target_os = "macos");
+                    let mut program = PathBuf::from(name);
+                    if macos && denied {
+                        if let Some(path) = env::var_os("PATH").and_then(|path| {
+                            env::split_paths(&path)
+                                .map(|dir| dir.join(name))
+                                .find(|candidate| self.root.join(candidate).exists())
+                        }) {
+                            program = path;
+                        }
+                    }
+                    let reason = match (missing, macos) {
+                        (true, true) => "command not found",
+                        (true, false) => "not found",
+                        (false, _) => "Permission denied",
+                    };
+                    let mut message = format!("{}: {reason}", program.display());
+                    if let (Some(entry), Some(line)) =
+                        (env::var_os("CHRONO_PUBLIC_SH_ENTRY"), source_line)
+                    {
+                        let entry = Path::new(&entry).display();
+                        message = if macos {
+                            format!("{entry}: line {line}: {message}")
+                        } else {
+                            format!("{entry}: {line}: {message}")
+                        };
+                    }
+                    Err(Failure {
+                        status: super::shell_lookup_status(missing, denied, macos),
+                        message: Some(message),
+                    })
+                }
+            }
+        }
         fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
             let mut command = self.mise();
             if staged {
@@ -512,6 +617,56 @@ mod native {
                 path.pop();
             }
             Ok(PathBuf::from(OsString::from_vec(path)))
+        }
+        fn host_pages(&self, seed: &Path, repository: &str, pages: &Path) -> Result<()> {
+            use std::io::Seek;
+            fs::create_dir(pages)?;
+            for page in 1u64.. {
+                let headers = pages.join(format!("{page:020}.headers"));
+                let body = pages.join(format!("{page:020}.json"));
+                let mut curl = Command::new("curl");
+                curl.current_dir(&self.root).args([
+                    "--disable",
+                    "--proto",
+                    "=https",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                ]);
+                // The credential is delivered on stdin just as in the original curl invocation.
+                let mut input = tempfile::tempfile()?;
+                if let Some(token) = env::var_os("GITHUB_TOKEN").filter(|v| !v.is_empty()) {
+                    use std::os::unix::ffi::OsStrExt;
+                    curl.args(["-H", "@-"]);
+                    input.write_all(b"Authorization: Bearer ")?;
+                    input.write_all(token.as_bytes())?;
+                }
+                input.write_all(b"\n")?;
+                input.rewind()?;
+                curl.arg("-D").arg(&headers).arg("-o").arg(body)
+                    .arg(format!("https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"));
+                if let Err(error) = checked_input(&mut curl, false, input.into()) {
+                    eprintln!("Failed to read releases for {repository} (page {page}).");
+                    return Err(error);
+                }
+                let bytes = checked(
+                    Command::new(seed)
+                        .current_dir(&self.root)
+                        .args(["resolve-install-v1", "--page-state"])
+                        .arg(headers),
+                    true,
+                )?;
+                let text = String::from_utf8_lossy(&bytes);
+                let state = text.trim_end_matches('\n');
+                match super::page_state(state) {
+                    super::PageState::Next => continue,
+                    super::PageState::Done => return Ok(()),
+                    super::PageState::Invalid => {
+                        return fail(format!("Unexpected release page state: {state}"));
+                    }
+                }
+            }
+            fail("Release page count overflow")
         }
         fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {
             if self.downloads.is_none() {
@@ -570,7 +725,9 @@ mod native {
                 return fail("Invalid release repository");
             }
             let pages = downloads.join(repo);
-            if !pages.is_dir() {
+            if !pages.is_dir() && self.plan.selection == Selection::HostReceipt {
+                self.host_pages(&seed, &tool.repository, &pages)?;
+            } else if !pages.is_dir() {
                 checked(
                     Command::new(&seed)
                         .current_dir(&self.root)
@@ -617,7 +774,7 @@ mod native {
                 None => String::new(),
             };
             fs::write(&self.manifest, &fixed_text)?;
-            let disabled = checked(self.mise().args(["settings", "get", "disable_tools"]), true)?;
+            let disabled = self.disabled_tools()?;
             let disabled = String::from_utf8(disabled).map_err(|e| e.to_string())?;
             validate_target(&self.root, self.plan.selection)?;
             let pins = self.config_dir.join("chrono-harness.toml");
@@ -648,31 +805,60 @@ mod native {
                         &self.manifest
                     }
                 };
-                let data: toml::Value = toml::from_str(&fs::read_to_string(source)?)
-                    .map_err(|e: toml::de::Error| e.to_string())?;
-                let entry = data
-                    .get("tools")
-                    .and_then(|t| t.get(&key))
-                    .ok_or_else(|| format!("missing mise recipe: {key}"))?;
-                let version = entry
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| format!("missing version for {key}"))?;
-                let checksum = |platform: &str| {
-                    entry
-                        .get("platforms")
-                        .and_then(|v| v.get(platform))
-                        .and_then(|v| v.get("checksum"))
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| format!("missing checksum for {key} on {platform}"))
+                let receipt = self.plan.selection != Selection::MiseOverlay && selector != "pinned";
+                let settings = if self.plan.selection == Selection::HostReceipt {
+                    None
+                } else {
+                    Some(
+                        toml::from_str::<toml::Value>(&fs::read_to_string(source)?)
+                            .map_err(|e| e.to_string())?,
+                    )
                 };
-                let expected = checksum(self.platform)?;
-                if self.plan.selection == Selection::Receipt && selector != "pinned" {
-                    let other = checksum(self.other)?;
+                let value = |platform: Option<&str>| -> Result<String> {
+                    if let Some(data) = &settings {
+                        let entry = data
+                            .get("tools")
+                            .and_then(|tools| tools.get(&key))
+                            .ok_or_else(|| format!("missing mise recipe: {key}"))?;
+                        return match platform {
+                            Some(p) => entry
+                                .get("platforms")
+                                .and_then(|all| all.get(p))
+                                .and_then(|row| row.get("checksum"))
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned)
+                                .ok_or_else(|| format!("missing checksum for {key} on {p}").into()),
+                            None => entry
+                                .get("version")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned)
+                                .ok_or_else(|| format!("missing version for {key}").into()),
+                        };
+                    }
+                    let field = platform.map_or_else(
+                        || "version".to_owned(),
+                        |p| format!("platforms.{p}.checksum"),
+                    );
+                    let bytes = checked(
+                        self.mise()
+                            .args(["config", "get", "--file"])
+                            .arg(source)
+                            .arg(format!("tools.\"{key}\".{field}")),
+                        true,
+                    )?;
+                    Ok(String::from_utf8(bytes)
+                        .map_err(|e| e.to_string())?
+                        .trim_end_matches('\n')
+                        .to_owned())
+                };
+                let version = value(None)?;
+                let expected = value(Some(self.platform))?;
+                if receipt {
+                    let other = value(Some(self.other))?;
                     let (linux, mac) = if self.platform == "linux-x64" {
-                        (expected, other)
+                        (&expected, &other)
                     } else {
-                        (other, expected)
+                        (&other, &expected)
                     };
                     self.receipt.push_str(&format!(
                         "{} = [\"{version}\", \"{linux}\", \"{mac}\"]\n",
@@ -681,8 +867,8 @@ mod native {
                 }
                 self.selected.push(Selected {
                     name: tool.command.clone(),
-                    version: version.to_owned(),
-                    expected: expected.to_owned(),
+                    version,
+                    expected,
                 });
             }
             Ok(())
@@ -756,7 +942,37 @@ mod native {
                 );
             }
             fs::create_dir_all(&bin)?;
-            for name in &self.programs {
+            let host_programs;
+            let programs = if super::read_registry(
+                self.plan.bind_registered,
+                self.plan.selection == Selection::HostReceipt,
+                true,
+            ) {
+                let name = ".chrono-harness/config.json";
+                // jq supplies the platform's JSON decoding, input line numbers and file diagnostics.
+                // Rust selects the registered commands before the first binding is created.
+                let raw = self.host_command(
+                    "jq",
+                    &["-c", "input_line_number, .tools", name],
+                    self.plan.registry_line,
+                )?;
+                let raw = std::str::from_utf8(&raw).map_err(|e| e.to_string())?;
+                let mut lines = raw.lines();
+                let mut names = Vec::new();
+                while let Some(number) = lines.next() {
+                    let line = number.parse::<usize>().map_err(|e| e.to_string())?;
+                    let tools = lines
+                        .next()
+                        .ok_or_else(|| "missing jq tool data".to_owned())?;
+                    let tools = serde_json::from_str(tools).map_err(|e| e.to_string())?;
+                    names.extend(registered_tools(tools, name, line)?);
+                }
+                host_programs = require_registered(names)?;
+                &host_programs
+            } else {
+                &self.programs
+            };
+            for name in programs {
                 if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains('/') {
                     return fail(format!(
                         "Invalid registered executable: .chrono-harness/bin/{name}"
@@ -1278,7 +1494,11 @@ mod native {
             ("macos", "aarch64") => ("macos-arm64", "macos-aarch64", "linux-x64"),
             _ => return fail("Unsupported installation platform."),
         };
-        let programs = if plan.bind_registered {
+        let programs = if super::read_registry(
+            plan.bind_registered,
+            plan.selection == Selection::HostReceipt,
+            false,
+        ) {
             programs(&root, machine)?
         } else {
             Vec::new()
