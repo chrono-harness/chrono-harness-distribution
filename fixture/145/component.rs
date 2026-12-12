@@ -61,6 +61,7 @@ fn paired_inputs(old: &mut String, request: &mut String, host: &str, policy: &st
         ],
         "judge-routes" => &[
             ("chrono-ci", "chrono-harness/chrono-harness-ci", "v0.1.26-alpha.1", "v0.1.27"),
+            ("chrono-judge-workflow", "chrono-harness/chrono-harness-judge-workflow", "v0.1.15", "v0.1.16"),
         ],
         _ => panic!("unexpected host {host}"),
     };
