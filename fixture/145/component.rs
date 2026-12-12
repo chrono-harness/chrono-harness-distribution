@@ -131,16 +131,35 @@ fn main() {
             "chrono-distribution-linux-x86_64"
         };
         fs::copy(published.join(asset), installer.join(asset)).unwrap();
+        let issuer = dir.join("script owner");
+        let issuer_install = issuer.join(HARNESS).join("installer");
+        fs::create_dir_all(&issuer_install).unwrap();
+        fs::copy(published.join(asset), issuer_install.join(asset)).unwrap();
+        fs::copy(
+            published.join("request.json"),
+            issuer_install.join("request.json"),
+        )
+        .unwrap();
         fs::create_dir(host.join("installed")).unwrap();
         fs::write(host.join("installed/chrono-cache"), b"fixture binary cache").unwrap();
         fs::write(host.join("installed/chrono-ci"), b"fixture binary ci").unwrap();
         fs::write(host.join("installed/chrono-pr"), b"fixture binary pr").unwrap();
-        fs::write(host.join("installed/chrono-inputs"), b"fixture binary inputs").unwrap();
+        fs::write(
+            host.join("installed/chrono-inputs"),
+            b"fixture binary inputs",
+        )
+        .unwrap();
         fs::write(host.join("pins"), "[tools.\"http:chrono-cache\"]\n").unwrap();
         let digest = "1".repeat(64);
         let mut count = 0;
         for (case, fail, channel, fixed, bad_binding) in [
             ("pinned success", "", "", false, false),
+            ("foreign absolute pinned", "", "", false, false),
+            ("foreign relative pinned", "", "", false, false),
+            ("foreign absolute invalid", "", "invalid!", false, false),
+            ("foreign absolute dynamic", "", "stable", false, false),
+            ("foreign absolute first error", "install", "", false, false),
+            ("foreign absolute fixed", "", "", true, false),
             ("recipe rejected", "config", "", false, false),
             ("install rejected", "install", "", false, false),
             ("digest refused", "sha256sum", "", false, false),
@@ -179,10 +198,32 @@ fn main() {
                     fs::create_dir_all(harness.join("bin")).unwrap();
                     fs::write(harness.join("bin/mise"), b"existing").unwrap();
                 }
-                fs::write(host.join(ENTRY), entry).unwrap();
+                let foreign = case.starts_with("foreign ");
+                let script = if foreign {
+                    issuer.join(ENTRY)
+                } else {
+                    host.join(ENTRY)
+                };
+                if foreign {
+                    fs::write(installer.join("request.json"), b"wrong caller request").unwrap();
+                } else {
+                    fs::copy(
+                        published.join("request.json"),
+                        installer.join("request.json"),
+                    )
+                    .unwrap();
+                }
+                fs::write(&script, entry).unwrap();
                 fs::write(host.join("trace"), "").unwrap();
                 let mut cmd = Command::new("/bin/sh");
-                cmd.arg(ENTRY)
+                let argument = if case.starts_with("foreign relative") {
+                    PathBuf::from("..").join("script owner").join(ENTRY)
+                } else if foreign {
+                    script
+                } else {
+                    PathBuf::from(ENTRY)
+                };
+                cmd.arg(argument)
                     .current_dir(&host)
                     .env("PATH", &helpers)
                     .env("TMPDIR", &parent)
@@ -196,7 +237,11 @@ fn main() {
                     cmd.env("CHRONO_TOOL_CHANNEL", channel);
                 }
                 if fixed {
-                    let name = if fail == "missing-fixed-input" { "missing" } else { "pins" };
+                    let name = if fail == "missing-fixed-input" {
+                        "missing"
+                    } else {
+                        "pins"
+                    };
                     cmd.env("CHRONO_CI_FIXED_PINS", host.join(name));
                 }
                 let output = cmd.output().unwrap();
@@ -226,7 +271,7 @@ fn main() {
             );
             count += 1;
         }
-        assert_eq!(count, 22);
+        assert_eq!(count, 28);
     }
     assert_eq!(failures, 0, "differential cases");
 }
