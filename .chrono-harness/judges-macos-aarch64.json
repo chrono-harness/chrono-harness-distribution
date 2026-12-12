@@ -75,7 +75,7 @@
     {
       "id": "cost",
       "executable": ".chrono-harness/bin/chrono-judge-cost",
-      "sha256": "d3d32451b1241b1fdc2f8ff22f79988f3920e7de0f3918acdf7d0e0770912309",
+      "sha256": "cfa7585050ff07dd7202ad9739c62002c115e69efe787e9cc69eeade0cd3e8ed",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -88,12 +88,12 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.8"
+      "version": "0.1.9"
     },
     {
       "id": "mixed",
       "executable": ".chrono-harness/bin/chrono-judge-mixed",
-      "sha256": "e633be8b6aa15f7750ddaa99d12499617cb887729a6012cfb61fe2c44cb986e9",
+      "sha256": "cb9e97503c6486498ea861daf7a2cbba1f4fc9cea175efe31605f7cbec8826c1",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -107,7 +107,7 @@
       "modes": [
         "evaluate"
       ],
-      "version": "0.1.11"
+      "version": "0.1.12"
     },
     {
       "id": "workflow",
