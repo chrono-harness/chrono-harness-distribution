@@ -1505,6 +1505,14 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
 }
 
 #[cfg(test)]
+fn host_utility_fixtures(directory: &Path) {
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    for name in ["uname", "mktemp", "rm", "mkdir", "chmod", "mv", "ln"] {
+        symlink(fixture, directory.join(name)).unwrap();
+    }
+}
+
+#[cfg(test)]
 #[test]
 fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     let stage = tempdir().unwrap();
@@ -1644,6 +1652,7 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     );
     assert!(calls.iter().all(|(name, _)| name == "mise"));
     assert!(!receipt.exists());
+    host_utility_fixtures(stage.path());
     plan["selection"] = json!("host-receipt");
     save(&request, &plan);
     let (pages, _) = run(
@@ -2101,7 +2110,7 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::write(config.join("chrono-harness.toml"), format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{hash}\"}}\nmacos-arm64={{checksum=\"sha256:{hash}\"}}\n")).unwrap();
     save(
         &harness.join("request.json"),
-        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"bind_registered":true,
+        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"command_lines":{"platform":86,"work":93},"bind_registered":true,
         "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
         "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
@@ -2128,6 +2137,39 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::create_dir(&empty).unwrap();
     cmd.env("PATH", &empty)
         .env("CHRONO_PUBLIC_SH_ENTRY", "custom/install.sh");
+    let unsupported = cmd.output().unwrap();
+    assert_eq!(unsupported.status.code(), Some(1));
+    let uname = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 86: uname: command not found\n"
+    } else {
+        "custom/install.sh: 86: uname: not found\n"
+    };
+    assert_eq!(
+        unsupported.stderr,
+        format!("{uname}{uname}Unsupported installation platform.\n").as_bytes()
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    symlink(fixture, empty.join("uname")).unwrap();
+    let missing_temp = cmd.output().unwrap();
+    assert_eq!(missing_temp.status.code(), Some(127));
+    let mktemp = if cfg!(target_os = "macos") {
+        "custom/install.sh: line 93: mktemp: command not found\n"
+    } else {
+        "custom/install.sh: 93: mktemp: not found\n"
+    };
+    assert_eq!(missing_temp.stderr, mktemp.as_bytes());
+    fs::remove_file(empty.join("uname")).unwrap();
+    host_utility_fixtures(&empty);
+    host_utility_fixtures(stage.path());
+    let temp_error = cmd.env("FIXTURE_MKTEMP_ERROR", "1").output().unwrap();
+    assert_eq!(temp_error.status.code(), Some(12));
+    assert_eq!(temp_error.stderr, b"mktemp fixture failure\n");
+    cmd.env_remove("FIXTURE_MKTEMP_ERROR");
+    let unknown = cmd.env("FIXTURE_UNAME_M", "other").output().unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(unknown.stderr, b"Unsupported installation platform.\n");
+    cmd.env_remove("FIXTURE_UNAME_M");
     let absent = cmd.output().unwrap();
     assert_eq!(absent.status.code(), Some(127));
     assert!(absent.stdout.is_empty());

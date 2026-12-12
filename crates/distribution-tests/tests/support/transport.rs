@@ -296,6 +296,77 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
     writeln!(log, "{}", serde_json::to_string(&(name, args)).unwrap()).unwrap();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match (name, words.as_slice()) {
+        ("uname", ["-s"]) => print!(
+            "{}",
+            env::var("FIXTURE_UNAME_S").unwrap_or_else(|_| if cfg!(target_os = "macos") {
+                "Darwin"
+            } else {
+                "Linux"
+            }
+            .into())
+        ),
+        ("uname", ["-m"]) => print!(
+            "{}",
+            env::var("FIXTURE_UNAME_M").unwrap_or_else(|_| if cfg!(target_os = "macos") {
+                "arm64"
+            } else {
+                "x86_64"
+            }
+            .into())
+        ),
+        ("mktemp", ["-d", template]) => {
+            if env::var_os("FIXTURE_MKTEMP_ERROR").is_some() {
+                eprintln!("mktemp fixture failure");
+                process::exit(12);
+            }
+            let template = Path::new(template);
+            let prefix = template
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .strip_suffix("XXXXXXXX")
+                .unwrap();
+            let dir = tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir_in(template.parent().unwrap())
+                .unwrap()
+                .keep();
+            println!("{}", dir.display());
+        }
+        ("rm", ["-f", path]) => {
+            if let Err(e) = fs::remove_file(path) {
+                assert_eq!(e.kind(), io::ErrorKind::NotFound);
+            }
+        }
+        ("rm", ["-rf", "--", path]) => {
+            let p = Path::new(path);
+            assert!(
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains("chrono-install.")
+            );
+            fs::remove_dir_all(p).unwrap();
+        }
+        ("mkdir", ["-p", path]) => fs::create_dir_all(path).unwrap(),
+        ("mkdir", [path]) => fs::create_dir(path).unwrap(),
+        ("chmod", ["700", path]) => {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        ("mv", ["-f", from, dir]) => fs::rename(
+            from,
+            Path::new(dir).join(Path::new(from).file_name().unwrap()),
+        )
+        .unwrap(),
+        ("ln", ["-sfn", from, to]) => {
+            let to = Path::new(to);
+            if to.symlink_metadata().is_ok() {
+                fs::remove_file(to).unwrap();
+            }
+            std::os::unix::fs::symlink(from, to).unwrap();
+        }
         ("mise", ["settings", "get", "disable_tools"]) => {
             println!(
                 "{}",

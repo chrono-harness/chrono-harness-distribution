@@ -110,6 +110,19 @@ pub fn page_state(value: &str) -> (state: PageState)
     else if same_text(value, "done") { PageState::Done } else { PageState::Invalid }
 }
 
+pub fn install_platform(system: &str, machine: &str) -> (platform: ActionPlatform)
+    ensures platform == if system@ == "Linux"@ && machine@ == "x86_64"@ { ActionPlatform::LinuxX64 }
+        else if system@ == "Darwin"@ && machine@ == "arm64"@ { ActionPlatform::MacArm64 }
+        else { ActionPlatform::Unsupported },
+{
+    #[cfg(verus_keep_ghost)] use super::same_text;
+    #[cfg(not(verus_keep_ghost))] use crate::asset_identity::same_text;
+    proof {reveal_strlit("Linux");reveal_strlit("x86_64");reveal_strlit("Darwin");reveal_strlit("arm64");}
+    if same_text(system,"Linux") && same_text(machine,"x86_64") { ActionPlatform::LinuxX64 }
+    else if same_text(system,"Darwin") && same_text(machine,"arm64") { ActionPlatform::MacArm64 }
+    else { ActionPlatform::Unsupported }
+}
+
 pub fn shell_lookup_status(missing: bool, denied: bool, macos: bool) -> (code: u8)
     ensures code == if missing || (denied && !macos) { 127u8 } else { 1u8 },
 {
@@ -198,6 +211,8 @@ mod native {
     struct Plan {
         mise_settings_line: Option<u64>,
         registry_line: Option<u64>,
+        #[serde(default)]
+        command_lines: BTreeMap<String, u64>,
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
@@ -511,6 +526,123 @@ mod native {
         }
     }
 
+    fn shell_output(
+        root: &Path,
+        command: &mut Command,
+        source_line: Option<u64>,
+        capture: bool,
+    ) -> Result<std::process::Output> {
+        let name = command.get_program().to_owned();
+        let output = command
+            .current_dir(root)
+            .stdin(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .stdout(if capture {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            })
+            .output();
+        match output {
+            Ok(output) => Ok(output),
+            Err(error) => {
+                let missing = error.kind() == io::ErrorKind::NotFound;
+                let denied = error.kind() == io::ErrorKind::PermissionDenied;
+                if !missing && !denied {
+                    return Err(error.into());
+                }
+                let macos = cfg!(target_os = "macos");
+                let mut program = PathBuf::from(&name);
+                if macos && denied {
+                    if let Some(path) = env::var_os("PATH").and_then(|path| {
+                        env::split_paths(&path)
+                            .map(|dir| dir.join(&name))
+                            .find(|candidate| root.join(candidate).exists())
+                    }) {
+                        program = path;
+                    }
+                }
+                let reason = match (missing, macos) {
+                    (true, true) => "command not found",
+                    (true, false) => "not found",
+                    (false, _) => "Permission denied",
+                };
+                let mut message = format!("{}: {reason}", program.display());
+                if let (Some(entry), Some(line)) =
+                    (env::var_os("CHRONO_PUBLIC_SH_ENTRY"), source_line)
+                {
+                    let entry = Path::new(&entry).display();
+                    message = if macos {
+                        format!("{entry}: line {line}: {message}")
+                    } else {
+                        format!("{entry}: {line}: {message}")
+                    };
+                }
+                Err(Failure {
+                    status: super::shell_lookup_status(missing, denied, macos),
+                    message: Some(message),
+                })
+            }
+        }
+    }
+
+    enum ScratchDirectory {
+        Native(TempDir),
+        Host(PathBuf),
+    }
+    impl ScratchDirectory {
+        fn path(&self) -> &Path {
+            match self {
+                Self::Native(temp) => temp.path(),
+                Self::Host(path) => path,
+            }
+        }
+        fn create(
+            root: &Path,
+            plan: &Plan,
+            parent: &Path,
+            prefix: &str,
+            step: &str,
+        ) -> Result<Self> {
+            if plan.selection != Selection::HostReceipt {
+                return Ok(Self::Native(
+                    tempfile::Builder::new().prefix(prefix).tempdir_in(parent)?,
+                ));
+            }
+            let template = parent.join(format!("{prefix}XXXXXXXX"));
+            let bytes = checked_output(shell_output(
+                root,
+                Command::new("mktemp").arg("-d").arg(template),
+                plan.command_lines.get(step).copied(),
+                true,
+            )?)?;
+            use std::os::unix::ffi::OsStringExt;
+            let mut value = bytes;
+            while value.last() == Some(&b'\n') {
+                value.pop();
+            }
+            let path = PathBuf::from(OsString::from_vec(value));
+            // Only the directory created inside the requested parent may enter recursive cleanup.
+            if path.parent() != Some(parent)
+                || !path
+                    .file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
+                || !path.symlink_metadata().is_ok_and(|m| m.is_dir())
+            {
+                return fail("mktemp did not return the requested directory");
+            }
+            Ok(Self::Host(path))
+        }
+    }
+
+    fn report_error<T>(result: Result<T>) -> Result<T> {
+        result.map_err(|mut failure| {
+            if let Some(message) = failure.message.take() {
+                eprintln!("{message}");
+            }
+            failure
+        })
+    }
     struct Selected {
         name: String,
         version: String,
@@ -519,8 +651,8 @@ mod native {
     struct Installer<'a> {
         root: PathBuf,
         plan: &'a Plan,
-        work: TempDir,
-        downloads: Option<TempDir>,
+        work: ScratchDirectory,
+        downloads: Option<ScratchDirectory>,
         machine: &'static str,
         platform: &'static str,
         other: &'static str,
@@ -551,59 +683,22 @@ mod native {
             }
             self.host_command("mise", &args, self.plan.mise_settings_line)
         }
-        fn host_command(
-            &self,
-            name: &str,
-            args: &[&str],
-            source_line: Option<u64>,
-        ) -> Result<Vec<u8>> {
-            let output = Command::new(name)
-                .args(args)
-                .current_dir(&self.root)
-                .stdin(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .output();
-            match output {
-                Ok(output) => checked_output(output),
-                Err(error) => {
-                    let missing = error.kind() == io::ErrorKind::NotFound;
-                    let denied = error.kind() == io::ErrorKind::PermissionDenied;
-                    if !missing && !denied {
-                        return Err(error.into());
-                    }
-                    let macos = cfg!(target_os = "macos");
-                    let mut program = PathBuf::from(name);
-                    if macos && denied {
-                        if let Some(path) = env::var_os("PATH").and_then(|path| {
-                            env::split_paths(&path)
-                                .map(|dir| dir.join(name))
-                                .find(|candidate| self.root.join(candidate).exists())
-                        }) {
-                            program = path;
-                        }
-                    }
-                    let reason = match (missing, macos) {
-                        (true, true) => "command not found",
-                        (true, false) => "not found",
-                        (false, _) => "Permission denied",
-                    };
-                    let mut message = format!("{}: {reason}", program.display());
-                    if let (Some(entry), Some(line)) =
-                        (env::var_os("CHRONO_PUBLIC_SH_ENTRY"), source_line)
-                    {
-                        let entry = Path::new(&entry).display();
-                        message = if macos {
-                            format!("{entry}: line {line}: {message}")
-                        } else {
-                            format!("{entry}: {line}: {message}")
-                        };
-                    }
-                    Err(Failure {
-                        status: super::shell_lookup_status(missing, denied, macos),
-                        message: Some(message),
-                    })
-                }
-            }
+        fn host_command(&self, name: &str, args: &[&str], line: Option<u64>) -> Result<Vec<u8>> {
+            checked_output(shell_output(
+                &self.root,
+                Command::new(name).args(args),
+                line,
+                true,
+            )?)
+        }
+        fn file_command(&self, step: &str, command: &mut Command) -> Result<()> {
+            checked_output(shell_output(
+                &self.root,
+                command,
+                self.plan.command_lines.get(step).copied(),
+                false,
+            )?)?;
+            Ok(())
         }
         fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
             let mut command = self.mise();
@@ -620,7 +715,7 @@ mod native {
         }
         fn host_pages(&self, seed: &Path, repository: &str, pages: &Path) -> Result<()> {
             use std::io::Seek;
-            fs::create_dir(pages)?;
+            self.file_command("pages", Command::new("mkdir").arg(pages))?;
             for page in 1u64.. {
                 let headers = pages.join(format!("{page:020}.headers"));
                 let body = pages.join(format!("{page:020}.json"));
@@ -676,9 +771,14 @@ mod native {
                 } else {
                     &supplied
                 };
-                let downloads = tempfile::Builder::new()
-                    .prefix("chrono-install.")
-                    .tempdir_in(parent)?;
+                self.downloads = Some(ScratchDirectory::create(
+                    &self.root,
+                    self.plan,
+                    parent,
+                    "chrono-install.",
+                    "downloads",
+                )?);
+                let downloads = self.downloads.as_ref().unwrap();
                 let executable = downloads.path().join("chrono-host-release");
                 let resolver = &self.plan.resolver;
                 let directory = downloads.path().file_name().unwrap().to_string_lossy();
@@ -712,8 +812,14 @@ mod native {
                 };
                 verify(&executable, digest)?;
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-                self.downloads = Some(downloads);
+                if self.plan.selection == Selection::HostReceipt {
+                    self.file_command(
+                        "executable",
+                        Command::new("chmod").arg("700").arg(&executable),
+                    )?;
+                } else {
+                    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+                }
             }
             let downloads = self.downloads.as_ref().unwrap().path();
             let seed = downloads.join("chrono-host-release");
@@ -920,16 +1026,42 @@ mod native {
             }
             let directory = self.root.join(".chrono-harness/state/tool-selection");
             let receipt = directory.join("versions.toml");
+            let host = self.plan.selection == Selection::HostReceipt;
             if self.receipt.is_empty() {
-                remove(&receipt)?;
+                if host {
+                    self.file_command("remove_empty", Command::new("rm").arg("-f").arg(&receipt))?;
+                } else {
+                    remove(&receipt)?;
+                }
             } else {
-                fs::create_dir_all(&directory)?;
+                if host {
+                    self.file_command(
+                        "selection",
+                        Command::new("mkdir").arg("-p").arg(&directory),
+                    )?;
+                } else {
+                    fs::create_dir_all(&directory)?;
+                }
                 validate_target(&self.root, self.plan.selection)?;
                 let staged = self.work.path().join("versions.toml");
                 fs::write(&staged, &self.receipt)?;
-                fs::rename(staged, receipt)?;
+                if host {
+                    self.file_command(
+                        "publish",
+                        Command::new("mv")
+                            .arg("-f")
+                            .arg(staged)
+                            .arg(directory.join("")),
+                    )?;
+                } else {
+                    fs::rename(staged, receipt)?;
+                }
             }
-            remove(&legacy)
+            if host {
+                self.file_command("remove_legacy", Command::new("rm").arg("-f").arg(legacy))
+            } else {
+                remove(&legacy)
+            }
         }
         fn bind(&self) -> Result<()> {
             if !self.plan.bind_registered {
@@ -941,7 +1073,14 @@ mod native {
                     "Cannot bind installed tools through symbolic link .chrono-harness/bin",
                 );
             }
-            fs::create_dir_all(&bin)?;
+            if self.plan.selection == Selection::HostReceipt {
+                self.file_command(
+                    "bin",
+                    Command::new("mkdir").args(["-p", ".chrono-harness/bin"]),
+                )?;
+            } else {
+                fs::create_dir_all(&bin)?;
+            }
             let host_programs;
             let programs = if super::read_registry(
                 self.plan.bind_registered,
@@ -996,6 +1135,16 @@ mod native {
                 } else {
                     self.which(name, false)?
                 };
+                if self.plan.selection == Selection::HostReceipt {
+                    self.file_command(
+                        "link",
+                        Command::new("ln")
+                            .arg("-sfn")
+                            .arg(path)
+                            .arg(Path::new(".chrono-harness/bin").join(name)),
+                    )?;
+                    continue;
+                }
                 let link = self.work.path().join("binding");
                 symlink(path, &link)?;
                 fs::rename(&link, destination)?;
@@ -1489,9 +1638,32 @@ mod native {
         if let Some(value) = &channel {
             validate_channel(value)?;
         }
-        let (platform, machine, other) = match (env::consts::OS, env::consts::ARCH) {
-            ("linux", "x86_64") => ("linux-x64", "linux-x86_64", "macos-arm64"),
-            ("macos", "aarch64") => ("macos-arm64", "macos-aarch64", "linux-x64"),
+        let selected = if plan.selection == Selection::HostReceipt {
+            let observe = |option| {
+                report_error(shell_output(
+                    &root,
+                    Command::new("uname").arg(option),
+                    plan.command_lines.get("platform").copied(),
+                    true,
+                ))
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .trim_end_matches('\n')
+                        .to_owned()
+                })
+                .unwrap_or_default()
+            };
+            super::install_platform(&observe("-s"), &observe("-m"))
+        } else {
+            match (env::consts::OS, env::consts::ARCH) {
+                ("linux", "x86_64") => super::ActionPlatform::LinuxX64,
+                ("macos", "aarch64") => super::ActionPlatform::MacArm64,
+                _ => super::ActionPlatform::Unsupported,
+            }
+        };
+        let (platform, machine, other) = match selected {
+            super::ActionPlatform::LinuxX64 => ("linux-x64", "linux-x86_64", "macos-arm64"),
+            super::ActionPlatform::MacArm64 => ("macos-arm64", "macos-aarch64", "linux-x64"),
             _ => return fail("Unsupported installation platform."),
         };
         let programs = if super::read_registry(
@@ -1504,9 +1676,7 @@ mod native {
             Vec::new()
         };
         let config_dir = root.join(".config/mise/conf.d");
-        let work = tempfile::Builder::new()
-            .prefix(".chrono-install.")
-            .tempdir_in(&config_dir)?;
+        let work = ScratchDirectory::create(&root, &plan, &config_dir, ".chrono-install.", "work")?;
         let manifest = work.path().join("mise.toml");
         let mut ignored = env::var_os("MISE_IGNORED_CONFIG_PATHS").unwrap_or_default();
         for name in [
@@ -1544,7 +1714,23 @@ mod native {
             selected: Vec::new(),
             verified: BTreeMap::new(),
         };
-        asset_identity::run_transaction(&steps(), &mut installer)?;
-        Ok(())
+        let result = asset_identity::run_transaction(&steps(), &mut installer).map(|_| ());
+        if plan.selection != Selection::HostReceipt {
+            return result;
+        }
+        let result = report_error(result);
+        installer.file_command(
+            "cleanup_work",
+            Command::new("rm")
+                .args(["-rf", "--"])
+                .arg(installer.work.path()),
+        )?;
+        if let Some(downloads) = &installer.downloads {
+            installer.file_command(
+                "cleanup_downloads",
+                Command::new("rm").args(["-rf", "--"]).arg(downloads.path()),
+            )?;
+        }
+        result
     }
 }
