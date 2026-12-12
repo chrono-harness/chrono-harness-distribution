@@ -295,7 +295,19 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
         .unwrap();
     writeln!(log, "{}", serde_json::to_string(&(name, args)).unwrap()).unwrap();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
+    if env::var("GITHUB_TOKEN").as_deref() == Ok("logged-in-secret") {
+        assert_eq!(name, "chrono-host-release");
+        assert_eq!(words[1], "--download-pages");
+    }
     match (name, words.as_slice()) {
+        ("gh", ["auth", "token", "--hostname", "github.com"]) => {
+            eprintln!("private-diagnostic");
+            match env::var("FIXTURE_LOGIN").as_deref() {
+                Ok("yes") => print!("logged-in-secret\r\n"),
+                Ok("bad") => println!("logged-in-secret\nInjected: value"),
+                _ => process::exit(1),
+            }
+        }
         ("sha256sum", []) | ("shasum", ["-a", "256"]) => {
             use sha2::{Digest, Sha256};
             use std::io::Read;
@@ -479,9 +491,17 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             use std::io::Read;
             let mut input = Vec::new();
             io::stdin().read_to_end(&mut input).unwrap();
+            let expected = env::var("FIXTURE_EXPECT_TOKEN").ok();
+            assert!(env::var_os("GITHUB_TOKEN").is_none() && env::var_os("GH_TOKEN").is_none());
+            if let Some(token) = &expected {
+                assert_eq!(&rest[..2], ["-H", "@-"]);
+                assert_eq!(input, format!("Authorization: Bearer {token}\n").as_bytes());
+            }
             let rest = match rest {
                 ["-H", "@-", rest @ ..] => {
-                    assert_eq!(input, b"Authorization: Bearer fixture-token\n");
+                    assert!(
+                        expected.is_some() || input == b"Authorization: Bearer fixture-token\n"
+                    );
                     rest
                 }
                 rest => {
@@ -508,6 +528,9 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 format!("{page:020}.json")
             );
             if env::var_os("FIXTURE_API_ERROR").is_some() {
+                if let Ok(response) = env::var("FIXTURE_RESPONSE") {
+                    fs::write(headers, response).unwrap();
+                }
                 eprintln!("curl fixture failed");
                 process::exit(22);
             }
@@ -571,6 +594,9 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 pages,
             ],
         ) => {
+            if let Ok(token) = env::var("FIXTURE_EXPECT_TOKEN") {
+                assert_eq!(env::var("GITHUB_TOKEN").unwrap(), token);
+            }
             if env::var_os("FIXTURE_API_ERROR").is_some() {
                 process::exit(22);
             }
