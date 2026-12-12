@@ -4,6 +4,26 @@
   "status": "active",
   "files": [
     {
+      "path": ".chrono-harness/ci/native-check.json",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "file:check.sh"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "spec/catalog.json",
       "owner": "host",
       "surface": "documentation",
