@@ -1,7 +1,7 @@
 name: PR, Host Release and Cache checkout installation
 on:
   push:
-    branches: [fixture/164-pr-host-release-cache-install]
+    branches: [fixture/164-pr-host-release-cache-cwd]
 permissions:
   contents: read
 jobs:
@@ -13,17 +13,17 @@ jobs:
         host:
           - repository: chrono-harness/chrono-harness-pr
             name: pr
-            head: 68a75ba8b50dceca3ba12c272cb3bd3f6a7906a8
+            head: d1d7bfd52d875e5e9190aaf9438619303f568030
             base: c70d8f8cc5fd7be53ab1936366b7a24cf4cae15d
             program: chrono-pr
           - repository: chrono-harness/chrono-harness-host-release
             name: host-release
-            head: fa04ff1dea0a33936d2c831febbff317ef72f401
+            head: 243a77cf7099a9053886cf6922c444cb7a55d7f0
             base: b80345c4c80eb20ae584235d8a0b2f2f5b5a9bb6
             program: chrono-host-release
           - repository: chrono-harness/chrono-harness-cache
             name: cache
-            head: 2c95d7748486669f56fe995a8307c04bd8a39787
+            head: 0fb169b84a0927a6a52a2c9e8ddbe2ba297108da
             base: 91c72ac1e11fa1d6cfb5ec3b64c3c420d13b4bd8
             program: chrono-cache
     runs-on: ${{ matrix.os }}
@@ -38,13 +38,12 @@ jobs:
           path: component
           fetch-depth: 2
           persist-credentials: false
-      - name: Extract the upstream host command used by the merge
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git -C component rev-parse HEAD^)" = "${{ matrix.host.base }}"
-          mkdir -p "$RUNNER_TEMP/original/.chrono-harness"
-          git -C component show HEAD^:.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ matrix.host.repository }}
+          ref: ${{ matrix.host.base }}
+          path: original
+          persist-credentials: false
       - name: Compare the published asset through the original host command
         shell: bash
         run: |
@@ -52,7 +51,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal --no-self-update
           rustc +1.95.0 --edition 2021 fixture/145/tool.rs -o "$RUNNER_TEMP/mock"
           rustc +1.95.0 --edition 2021 fixture/145/component.rs -o "$RUNNER_TEMP/component"
-          "$RUNNER_TEMP/component" "$RUNNER_TEMP/mock" "$RUNNER_TEMP/original" component "$RUNNER_TEMP/replay-component" > "$RUNNER_TEMP/component.txt" 2> "$RUNNER_TEMP/component.stderr"
+          "$RUNNER_TEMP/component" "$RUNNER_TEMP/mock" "$GITHUB_WORKSPACE/original" component "$RUNNER_TEMP/replay-component" > "$RUNNER_TEMP/component.txt" 2> "$RUNNER_TEMP/component.stderr"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -93,3 +92,42 @@ jobs:
             'Linux x86_64') suffix=linux-x64 ;;
           esac
           cargo +1.95.0 run --locked --quiet --manifest-path "$GITHUB_WORKSPACE/fixture/164/Cargo.toml" -- "$executable" "${{ matrix.host.program }}" "$suffix"
+
+  arm-order:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { component: pr, base: c70d8f8cc5fd7be53ab1936366b7a24cf4cae15d, head: d1d7bfd52d875e5e9190aaf9438619303f568030 }
+          - { component: host-release, base: b80345c4c80eb20ae584235d8a0b2f2f5b5a9bb6, head: 243a77cf7099a9053886cf6922c444cb7a55d7f0 }
+          - { component: cache, base: 91c72ac1e11fa1d6cfb5ec3b64c3c420d13b4bd8, head: 0fb169b84a0927a6a52a2c9e8ddbe2ba297108da }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-${{ matrix.component }}
+          ref: ${{ matrix.base }}
+          path: original
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-${{ matrix.component }}
+          ref: ${{ matrix.head }}
+          path: candidate
+          persist-credentials: false
+      - name: Read the first error from both installed command paths
+        run: |
+          set -euo pipefail
+          uname -sm
+          rustc +stable --edition 2021 fixture/164/caller-order.rs -o "$RUNNER_TEMP/order"
+          "$RUNNER_TEMP/order" original candidate "$RUNNER_TEMP/empty caller" require > "$RUNNER_TEMP/order.txt"
+          git -C original diff --exit-code
+          git -C candidate diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installer-order-${{ matrix.component }}
+          path: ${{ runner.temp }}/order.txt
+          retention-days: 2

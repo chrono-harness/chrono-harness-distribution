@@ -273,5 +273,21 @@ fn main() {
         }
         assert_eq!(count, 28);
     }
+    let empty = dir.join("empty caller");
+    fs::create_dir(&empty).unwrap();
+    for case in [source, candidate] {
+        let script = case.canonicalize().unwrap().join(ENTRY);
+        let result = Command::new("/bin/sh")
+            .arg(script)
+            .current_dir(&empty)
+            .env("CHRONO_TOOL_CHANNEL", "invalid!")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    }
+    println!("host absolute path from empty caller: matched invalid channel, no writes");
     assert_eq!(failures, 0, "differential cases");
 }
