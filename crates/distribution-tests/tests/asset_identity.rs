@@ -83,7 +83,7 @@ fn action_install_selects_only_the_three_published_runner_platforms() {
 #[test]
 fn hosted_ci_consumes_action_outputs_and_keeps_pinned_mise_fallbacks() {
     let (launcher, declaration) = deployed_ci_installer();
-    assert!(launcher.contains("ci-install-component-v1 .chrono-harness/ci/component.json"));
+    assert!(launcher.contains(r#"ci-install-component-v1 "$directory/component.json""#));
     let request: serde_json::Value = serde_json::from_str(declaration).unwrap();
     assert_eq!(request["recipe"], ".config/mise/conf.d/chrono-harness.toml");
     assert_eq!(request["stage_prefix"], "distribution-mise.");
