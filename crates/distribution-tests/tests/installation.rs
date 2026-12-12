@@ -1888,7 +1888,33 @@ fn action_install_checks_companions_in_recipe_order_before_exposing_the_executab
     assert_eq!(cmd.output().unwrap().status.code(), Some(1));
     assert_eq!(fs::read_to_string(&log).unwrap(), "z-main\na-helper\n");
     assert!(!paths.exists() && !outputs.exists());
-    fs::write(&pin, valid).unwrap();
+    fs::write(&pin, &rows[1]).unwrap();
+    fs::write(&log, "").unwrap();
+    let missing_program = cmd.output().unwrap();
+    assert_eq!(missing_program.status.code(), Some(1));
+    assert!(missing_program.stdout.is_empty() && missing_program.stderr.is_empty());
+    assert_eq!(fs::read_to_string(&log).unwrap(), "a-helper\n");
+    assert!(!paths.exists() && !outputs.exists());
+
+    fs::write(&pin, &valid).unwrap();
+    fs::write(&outputs, "previous=yes\n").unwrap();
+    cmd.env("GITHUB_PATH", stage.path());
+    let path_failure = cmd.output().unwrap();
+    assert_eq!(path_failure.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&outputs).unwrap(), "previous=yes\n");
+
+    cmd.env("GITHUB_PATH", &paths)
+        .env("GITHUB_OUTPUT", stage.path());
+    let output_failure = cmd.output().unwrap();
+    assert_eq!(output_failure.status.code(), Some(1));
+    let exposed = fs::read_to_string(&paths).unwrap();
+    let exposed = Path::new(exposed.trim_end());
+    assert_eq!(fs::read(exposed.join("z-main")).unwrap(), b"z-main");
+    assert_eq!(fs::read(exposed.join("a-helper")).unwrap(), b"a-helper");
+    assert_eq!(fs::read_to_string(&outputs).unwrap(), "previous=yes\n");
+
+    fs::remove_file(&paths).unwrap();
+    cmd.env("GITHUB_OUTPUT", &outputs);
     fs::write(&outputs, "existing=yes\n").unwrap();
     let result = cmd.output().unwrap();
     assert!(
