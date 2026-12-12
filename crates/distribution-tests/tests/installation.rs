@@ -2316,3 +2316,62 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     );
     assert_eq!(fs::read_link(harness.join("bin/fixture")).unwrap(), binary);
 }
+
+#[test]
+fn cold_start_command_locations_are_independent_of_the_receipt_format() {
+    let root = tempdir().unwrap();
+    let empty_path = root.path().join("empty");
+    fs::create_dir(&empty_path).unwrap();
+    let request = root.path().join("request.json");
+    let entry = ".chrono-harness/install-tools.sh";
+    let policy = "./.chrono-harness/install-policy.sh";
+    for selection in ["receipt", "mise-overlay"] {
+        let plan = json!({
+            "selection": selection, "bind_registered": false,
+            "channel_definition": policy, "command_lines": {"channel": 7, "platform": 8},
+            "tools": [{"command": "fixture", "repository": "example/project", "selector": "pinned"}],
+            "resolver": {"version": "unused", "linux_sha256": "", "macos_sha256": ""}
+        });
+        fs::write(&request, serde_json::to_vec(&plan).unwrap()).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+        cmd.args(["install-mise", "--host-root"])
+            .arg(root.path())
+            .args(["--request", "request.json"])
+            .env("CHRONO_PUBLIC_SH_ENTRY", entry)
+            .env("PATH", &empty_path);
+        let platform = if cfg!(target_os = "macos") {
+            format!("{entry}: line 8: uname: command not found\n")
+        } else {
+            format!("{entry}: 8: uname: not found\n")
+        };
+        let channel = if cfg!(target_os = "macos") {
+            format!("{policy}: line 7: grep: command not found\n")
+        } else {
+            format!("{entry}: 7: grep: not found\n")
+        };
+        for (selector, expected) in [
+            (
+                "bad-selector",
+                format!(
+                    "{channel}CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.\n"
+                ),
+            ),
+            (
+                "stable",
+                format!("{platform}{platform}Unsupported installation platform.\n"),
+            ),
+            ("", String::from("Invalid CHRONO_TOOL_CHANNEL.\n")),
+        ] {
+            let output = cmd.env("CHRONO_TOOL_CHANNEL", selector).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{selection}: {selector}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                expected.as_bytes(),
+                "{selection}: {selector}"
+            );
+        }
+        assert!(!root.path().join(".chrono-harness/state").exists());
+        assert!(!root.path().join(".config/mise/conf.d").exists());
+    }
+}
