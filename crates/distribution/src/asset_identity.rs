@@ -213,7 +213,7 @@ pub trait Transaction<S: Copy, E> {
     spec fn observations(&self) -> Seq<(S, Result<bool, E>)>;
 
     fn apply(&mut self, step: S) -> (out: Result<bool, E>)
-        ensures self.observations() == old(self).observations().push((step, out));
+        ensures final(self).observations() == old(self).observations().push((step, out));
 }
 
 pub open spec fn accepted_prefix<S,E>(steps: Seq<S>, trace: Seq<(S, Result<bool,E>)>, start: int, n: int) -> bool {
@@ -224,7 +224,7 @@ pub open spec fn accepted_prefix<S,E>(steps: Seq<S>, trace: Seq<(S, Result<bool,
 pub fn run_transaction<S: Copy,E,T: Transaction<S,E>>(steps: &[S], transaction: &mut T) -> (out: Result<bool,E>)
     ensures ({
         let start = old(transaction).observations().len() as int;
-        let trace = transaction.observations();
+        let trace = final(transaction).observations();
         let count = trace.len() - start;
         &&& trace.take(start) == old(transaction).observations()
         &&& if out == Ok::<bool,E>(true) {
@@ -423,9 +423,9 @@ pub enum FetchStep { Acquire, VerifyTransport, VerifyContents }
 /// A caller may install the staged file only after all three observations have succeeded in order.
 pub fn validate_fetch<E, T: Transaction<FetchStep,E>>(io: &mut T) -> (out: Result<bool,E>)
     ensures out == Ok::<bool,E>(true) ==> (
-        io.observations().len() == old(io).observations().len() + 3
+        final(io).observations().len() == old(io).observations().len() + 3
         && accepted_prefix(seq![FetchStep::Acquire, FetchStep::VerifyTransport, FetchStep::VerifyContents],
-            io.observations(), old(io).observations().len() as int, 3)),
+            final(io).observations(), old(io).observations().len() as int, 3)),
 {
     let steps = [FetchStep::Acquire, FetchStep::VerifyTransport, FetchStep::VerifyContents];
     assert(steps@ =~= seq![FetchStep::Acquire, FetchStep::VerifyTransport, FetchStep::VerifyContents]);
@@ -640,8 +640,8 @@ pub trait SelectionIndex {
     fn insert(&mut self, name: &String, prefix: &str) -> (occupied: bool)
         ensures
             occupied == old(self).destinations().contains_key(name@),
-            self.destinations() == old(self).destinations().insert(name@, prefix@ + name@),
-            self.available() == old(self).available();
+            final(self).destinations() == old(self).destinations().insert(name@, prefix@ + name@),
+            final(self).available() == old(self).available();
 
     fn contains(&self, name: &String) -> (known: bool)
         ensures known == self.available().contains(name@);
@@ -681,8 +681,8 @@ pub open spec fn selection_outcome(names: Seq<String>, available: Set<Seq<char>>
 pub fn select_members<T: SelectionIndex>(names: &[String], index: &mut T) -> (out: Result<(), SelectionError>)
     requires old(index).destinations() == Map::<Seq<char>, Seq<char>>::empty(),
     ensures
-        index.available() == old(index).available(),
-        selection_outcome(names@, old(index).available(), index.destinations(), out),
+        final(index).available() == old(index).available(),
+        selection_outcome(names@, old(index).available(), final(index).destinations(), out),
 {
     let mut i = 0;
     while i < names.len()
@@ -854,9 +854,13 @@ pub fn same_platform_members(first: &[&String], next: &[&String]) -> (same: bool
 /// A repeated platform cannot add or replace members already in this assembly.
 pub fn platform_available<K: Ord, V>(platforms: &std::collections::BTreeMap<K, V>, platform: &K)
     -> (available: bool)
-    requires vstd::laws_cmp::obeys_cmp::<K>(),
+    requires
+        vstd::laws_cmp::obeys_cmp::<K>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        vstd::std_specs::btree::btree_map_inv(platforms),
     ensures available == !platforms@.contains_key(*platform),
 {
+    broadcast use vstd::std_specs::btree::lemma_btree_map_contains_key_ensures_if_obeys_cmp_concrete_eq;
     !platforms.contains_key(platform)
 }
 
@@ -872,18 +876,18 @@ pub trait Publication<A, E> {
     spec fn steps(&self) -> Seq<PublicationStep<A, E>>;
 
     fn manifest(&mut self) -> (result: Result<A, E>)
-        ensures self.steps() == old(self).steps().push(PublicationStep::<A, E>::Manifest(result));
+        ensures final(self).steps() == old(self).steps().push(PublicationStep::<A, E>::Manifest(result));
     fn launcher(&mut self) -> (result: Result<A, E>)
-        ensures self.steps() == old(self).steps().push(PublicationStep::<A, E>::Launcher(result));
+        ensures final(self).steps() == old(self).steps().push(PublicationStep::<A, E>::Launcher(result));
     fn rename(&mut self) -> (result: Result<(), E>)
-        ensures self.steps() == old(self).steps().push(PublicationStep::<A, E>::Rename(result));
+        ensures final(self).steps() == old(self).steps().push(PublicationStep::<A, E>::Rename(result));
 }
 
 /// An assembly becomes visible only after both staged outputs are complete.
 pub fn publish_assembly<A, E, P: Publication<A, E>>(output: &mut P) -> (result: Result<(A, A), E>)
     ensures ({
         let start = old(output).steps().len() as int;
-        let steps = output.steps();
+        let steps = final(output).steps();
         match result {
             Ok((manifest, launcher)) => {
                 &&& steps.len() == start + 3
@@ -988,9 +992,9 @@ pub trait MemberSource<E> {
 
     fn next(&mut self) -> (obs: Option<Observation<E>>)
         ensures
-            old(self).pending().len() == 0 ==> obs == None::<Observation<E>> && self.pending() == old(self).pending(),
+            old(self).pending().len() == 0 ==> obs == None::<Observation<E>> && final(self).pending() == old(self).pending(),
             old(self).pending().len() > 0 ==> obs == Some(old(self).pending().first())
-                && self.pending() == old(self).pending().drop_first();
+                && final(self).pending() == old(self).pending().drop_first();
 }
 
 pub open spec fn first_error<E>(steps: Seq<Observation<E>>) -> Result<(), MemberError<E>>
@@ -1009,7 +1013,7 @@ pub open spec fn first_error<E>(steps: Seq<Observation<E>>) -> Result<(), Member
 pub fn check_member<E, S: MemberSource<E>>(text: &[u8], source: &mut S) -> (out: Result<(), MemberError<E>>)
     ensures
         member_text(text@) ==> out == first_error(old(source).pending()),
-        !member_text(text@) ==> out == Result::<(), MemberError<E>>::Err(MemberError::InvalidPath) && source.pending() == old(source).pending(),
+        !member_text(text@) ==> out == Result::<(), MemberError<E>>::Err(MemberError::InvalidPath) && final(source).pending() == old(source).pending(),
 {
     if !valid_member_text(text) { return Err(MemberError::InvalidPath); }
     loop

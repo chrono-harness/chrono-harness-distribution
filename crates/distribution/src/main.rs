@@ -24,20 +24,20 @@ pub enum OutputStep<R, E> { Write(R, Result<(), E>), Flush(Result<(), E>) }
 pub trait ReportOutput<R, E> {
     spec fn steps(&self) -> Seq<OutputStep<R, E>>;
     fn write(&mut self, report: R) -> (r: Result<(), E>)
-        ensures self.steps() == old(self).steps().push(OutputStep::<R, E>::Write(report, r));
+        ensures final(self).steps() == old(self).steps().push(OutputStep::<R, E>::Write(report, r));
     fn flush(&mut self) -> (r: Result<(), E>)
-        ensures self.steps() == old(self).steps().push(OutputStep::<R, E>::Flush(r));
+        ensures final(self).steps() == old(self).steps().push(OutputStep::<R, E>::Flush(r));
 }
 
 /// A business failure skips stdout. A write failure skips flush. Each error keeps its origin.
 pub fn publish<R, E, W: ReportOutput<R, E>>(command: Result<R, E>, output: &mut W)
     -> (result: Result<(), E>)
     ensures match command {
-        Err(error) => output.steps() == old(output).steps() && result == Result::<(), E>::Err(error),
+        Err(error) => final(output).steps() == old(output).steps() && result == Result::<(), E>::Err(error),
         Ok(report) => {
             let before = old(output).steps();
-            ||| (result.is_err() && output.steps() == before.push(OutputStep::<R,E>::Write(report, result)))
-            ||| output.steps() == before.push(OutputStep::<R,E>::Write(report, Ok(())))
+            ||| (result.is_err() && final(output).steps() == before.push(OutputStep::<R,E>::Write(report, result)))
+            ||| final(output).steps() == before.push(OutputStep::<R,E>::Write(report, Ok(())))
                                         .push(OutputStep::<R,E>::Flush(result))
         },
     },

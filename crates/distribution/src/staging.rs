@@ -90,19 +90,19 @@ pub trait InstallPublication<D, E> {
     spec fn recovery_errors(&self) -> Seq<E>;
 
     fn prepare(&mut self, index: usize) -> (result: Result<(D, bool), E>)
-        ensures self.placements() == old(self).placements(), self.reversals() == old(self).reversals(), self.recovery_errors() == old(self).recovery_errors();
+        ensures final(self).placements() == old(self).placements(), final(self).reversals() == old(self).reversals(), final(self).recovery_errors() == old(self).recovery_errors();
     fn save(&mut self, index: usize, destination: &D) -> (result: Result<D, E>)
-        ensures self.placements() == old(self).placements(), self.reversals() == old(self).reversals(), self.recovery_errors() == old(self).recovery_errors();
+        ensures final(self).placements() == old(self).placements(), final(self).reversals() == old(self).reversals(), final(self).recovery_errors() == old(self).recovery_errors();
     fn place(&mut self, index: usize, destination: &D) -> (result: Result<(), E>)
-        ensures self.placements() == old(self).placements().push((index, result)),
-            self.reversals() == old(self).reversals(), self.recovery_errors() == old(self).recovery_errors();
+        ensures final(self).placements() == old(self).placements().push((index, result)),
+            final(self).reversals() == old(self).reversals(), final(self).recovery_errors() == old(self).recovery_errors();
     fn clear(&mut self, index: usize, destination: &D) -> (result: Result<(), E>)
-        ensures self.placements() == old(self).placements(),
-            self.reversals() == old(self).reversals().push(index),
-            self.recovery_errors() == append_error(old(self).recovery_errors(), result);
+        ensures final(self).placements() == old(self).placements(),
+            final(self).reversals() == old(self).reversals().push(index),
+            final(self).recovery_errors() == append_error(old(self).recovery_errors(), result);
     fn restore(&mut self, index: usize, backup: &D, destination: &D) -> (result: Result<(), E>)
-        ensures self.placements() == old(self).placements(), self.reversals() == old(self).reversals(),
-            self.recovery_errors() == append_error(old(self).recovery_errors(), result);
+        ensures final(self).placements() == old(self).placements(), final(self).reversals() == old(self).reversals(),
+            final(self).recovery_errors() == append_error(old(self).recovery_errors(), result);
 }
 
 pub open spec fn append_error<E>(errors: Seq<E>, result: Result<(), E>) -> Seq<E> {
@@ -112,9 +112,9 @@ pub open spec fn append_error<E>(errors: Seq<E>, result: Result<(), E>) -> Seq<E
 fn reverse_entry<D, E, P: InstallPublication<D, E>>(
     publication: &mut P, index: usize, destination: &D, backup: &Option<D>,
 ) -> (result: Result<(), E>)
-    ensures publication.placements() == old(publication).placements(),
-        publication.reversals() == old(publication).reversals().push(index),
-        publication.recovery_errors() == append_error(old(publication).recovery_errors(), result),
+    ensures final(publication).placements() == old(publication).placements(),
+        final(publication).reversals() == old(publication).reversals().push(index),
+        final(publication).recovery_errors() == append_error(old(publication).recovery_errors(), result),
 {
     publication.clear(index, destination)?;
     match backup {
@@ -130,14 +130,14 @@ pub fn publish_install<D, E, P: InstallPublication<D, E>>(
         old(publication).recovery_errors() == Seq::<E>::empty(),
     ensures
         ({
-            let forward = publication.placements();
-            let reversed = publication.reversals();
+            let forward = final(publication).placements();
+            let reversed = final(publication).reversals();
             &&& forward.len() <= count
             &&& forall|i: int| 0 <= i < forward.len() ==> #[trigger] forward[i].0 == i
             &&& match result {
                 Ok(()) => forward.len() == count && reversed.len() == 0
                     && (forall|i: int| 0 <= i < forward.len() ==> (#[trigger] forward[i]).1 == Ok::<(), E>(())),
-                Err((error, recovery)) => recovery@ == publication.recovery_errors()
+                Err((error, recovery)) => recovery@ == final(publication).recovery_errors()
                     && reversed.len() == forward.len()
                     && (forall|i: int| 0 <= i < reversed.len() ==> #[trigger] reversed[i] == reversed.len() - 1 - i)
                     && (forall|i: int| 0 <= i < forward.len() - 1 ==> (#[trigger] forward[i]).1 == Ok::<(), E>(()))
