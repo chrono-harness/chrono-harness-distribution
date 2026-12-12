@@ -1,0 +1,38 @@
+{
+  "product": "crates/distribution/Cargo.toml",
+  "tests": "crates/distribution-tests/Cargo.toml",
+  "sources": [
+    "src/asset_identity.rs",
+    "src/lib.rs",
+    "src/staging.rs"
+  ],
+  "lines": {
+    "install": 5,
+    "runner": 8,
+    "scratch_owner": 11,
+    "scratch": 18,
+    "format_product": 35,
+    "format_tests": 36,
+    "build": 38,
+    "test": 39,
+    "select": 58,
+    "sources": 60
+  },
+  "dependencies": {
+    "metadata_line": 22,
+    "format_each": false,
+    "source_failure": "distribution: native library differs from required sources"
+  },
+  "consumers": {
+    "required": [
+      "adoption_selects_exact_destinations_and_preserves_the_prior_lock_on_first_error",
+      "adoption_reports_the_first_invalid_published_identity_before_writing_host_files",
+      "launcher_options_preserve_modes_and_first_failure",
+      "bootstrap_rejects_corrupt_installer_and_propagates_real_exit",
+      "pack_and_assemble_bind_real_source_and_declared_members"
+    ],
+    "failure": "required distribution consumer did not pass",
+    "grep_line": 46,
+    "color_after_manifest": true
+  }
+}
