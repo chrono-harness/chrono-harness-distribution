@@ -81,8 +81,10 @@ fn action_install_selects_only_the_three_published_runner_platforms() {
 #[test]
 fn hosted_ci_consumes_action_outputs_and_keeps_pinned_mise_fallbacks() {
     let source = deployed_ci_installer();
+    assert!(source.split_whitespace().any(|word| word == "chrono-ci"));
+    assert!(!source.contains("chrono-ci) executable="));
     for expected in [
-        "CHRONO_CI_EXECUTABLE",
+        "chrono-judge-ci) executable=${CHRONO_CI_JUDGE_CI_EXECUTABLE",
         "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
         "?request=$request",
         r#""$manager" -C "$mise_dir" install "http:$tool""#,
