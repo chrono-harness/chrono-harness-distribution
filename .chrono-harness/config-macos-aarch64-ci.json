@@ -149,7 +149,7 @@
         "id": "chrono-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "4082c807b04de957e410b31bd87d166c0e9317ac5b408363e75f60019e993f1a"
+        "sha256": "801958d41cc0f0fa84056afbfcdd096e9c7a12165a57dbb576c028b5fb85e326"
       },
       {
         "id": "chrono-diagnostics",
@@ -1300,7 +1300,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.17"
+      "expected_version": "chrono-inputs 0.1.18"
     },
     {
       "id": "chrono-diagnostics",
