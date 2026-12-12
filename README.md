@@ -36,6 +36,9 @@ Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise
 
 入口仓的安装请求选择 `"selection": "host-receipt"` 和 `"bind_registered": true`。此模式使用请求中固定的选版器及其两平台摘要，按 `--page-state` 读取 GitHub 的分页响应，再用 `--fresh-mise-tool` 生成配方。宿主的 `mise config get` 提供实际版本与校验和。安装和校验完成后先发布 `versions.toml`，再创建 `.chrono-harness/bin`、读取 `.chrono-harness/config.json` 的 `tools`，按登记顺序绑定程序。安装失败会保留原收据，登记失败可从已发布的新收据继续排查。启动脚本通过 `CHRONO_PUBLIC_SH_ENTRY=$0` 提供本次调用路径，`mise_settings_line` 和 `registry_line` 分别记录原脚本查询 mise 设置、读取单份登记的行号。宿主还可在 `command_lines` 中登记平台检查、临时目录、收据发布、程序绑定和退出清理的原命令行号。Rust 在同一阶段运行宿主命令，并将启动路径和登记行号用于找不到命令或缺少执行权限的诊断。
 
+绿色模板的安装请求通过 `ignore_ci_fixed_pins: true` 指定始终按本次选择生成收据。开发模板使用选版器的 `--fresh-mise-tool`。默认模板登记 `resolver.output: "mise-tool-with-sed"`，先用 `--mise-tool` 写出临时 `release.toml`，再由原 `sed` 把本次下载标识追加到 URL，并把结果写入 mise 配方。宿主在 `command_lines.resolve` 与 `command_lines.refresh_recipe` 登记这两次命令的原始诊断位置。
+
+
 历史宿主的固定组件由当前工作流调用 `chrono-distribution install-fixed-components --action ACTION --bindings BINDINGS` 安装。ACTION 是历史宿主的 fixed-components/action.yml。文件缺席时退出 0。BINDINGS 从当前受信工作流修订读取，格式为 `{"components":[{"repository":"chrono-harness/chrono-harness-runner","program":"chrono-harness","environment":"CHRONO_CI_HARNESS_EXECUTABLE"}]}`。调用方负责绑定历史宿主提交的来源。
 
 程序按 Action 的选择顺序从各组织组件的完整提交读取 mise.toml，在 RUNNER_TEMP 留存原配方，核验所选平台每个发行程序的 SHA-256 和权限。所有组件成功后一次追加 GITHUB_ENV，后续步骤即可使用对应的 CHRONO_CI_*_EXECUTABLE。平台取 RUNNER_OS 和 RUNNER_ARCH。支持历史清单中的固定 uses、直接 executable 环境映射和对应的 printf 发布格式。未知声明和校验错误退出 1，平台不受支持退出 2，下载故障保留 curl 的退出码。

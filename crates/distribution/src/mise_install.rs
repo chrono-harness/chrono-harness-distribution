@@ -123,6 +123,20 @@ pub fn install_platform(system: &str, machine: &str) -> (platform: ActionPlatfor
     else { ActionPlatform::Unsupported }
 }
 
+/// A host that refreshes URLs in a separate sed step must first request plain mise output.
+pub fn resolver_flag(refresh_with_sed: bool) -> (flag: &'static str)
+    ensures flag@ == if refresh_with_sed { "--mise-tool"@ } else { "--fresh-mise-tool"@ },
+{
+    if refresh_with_sed { "--mise-tool" } else { "--fresh-mise-tool" }
+}
+
+/// Some receipt-producing installations always resolve the requested channels themselves.
+pub fn accepts_ci_pins(receipt: bool, override_channel: bool, ignore_ci_pins: bool) -> (accept: bool)
+    ensures accept == (receipt && !override_channel && !ignore_ci_pins),
+{
+    receipt && !override_channel && !ignore_ci_pins
+}
+
 /// A shell host can retain its command observations independently of where the
 /// resulting selection is published.
 pub fn observe_initial_command(host_receipt: bool, declared_site: bool) -> (observe: bool)
@@ -252,6 +266,8 @@ mod native {
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
+        #[serde(default)]
+        ignore_ci_fixed_pins: bool,
         resolver: Resolver,
     }
     #[derive(Deserialize)]
@@ -287,9 +303,19 @@ mod native {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Resolver {
+        #[serde(default)]
+        output: RecipeOutput,
         version: String,
         linux_sha256: String,
         macos_sha256: String,
+    }
+
+    #[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+    #[serde(rename_all = "kebab-case")]
+    enum RecipeOutput {
+        #[default]
+        FreshMiseTool,
+        MiseToolWithSed,
     }
 
     fn validate_channel(value: &str, root: &Path, plan: &Plan) -> Result<()> {
@@ -1182,31 +1208,62 @@ mod native {
                 .collect::<io::Result<Vec<_>>>()?;
             inputs.retain(|p| p.extension().is_some_and(|x| x == "json"));
             inputs.sort();
+            let refresh = self.plan.resolver.output == RecipeOutput::MiseToolWithSed;
             let mut command = Command::new(seed);
-            let bytes = self.external(
-                "resolve",
-                command
-                    .current_dir(&self.root)
-                    .args([
-                        "resolve-install-v1",
-                        "--fresh-mise-tool",
-                        &tool.command,
-                        &tool.repository,
-                        selector,
-                    ])
-                    .arg(format!("{}-linux-x86_64", tool.command))
-                    .arg(format!("{}-macos-aarch64", tool.command))
-                    .args(inputs),
-                true,
-            )?;
-            fs::OpenOptions::new()
-                .append(true)
-                .open(&self.manifest)?
-                .write_all(&bytes)?;
+            command
+                .args([
+                    "resolve-install-v1",
+                    super::resolver_flag(refresh),
+                    &tool.command,
+                    &tool.repository,
+                    selector,
+                ])
+                .arg(format!("{}-linux-x86_64", tool.command))
+                .arg(format!("{}-macos-aarch64", tool.command))
+                .args(inputs);
+            if refresh {
+                // Both shell redirections take effect before their command is launched.
+                // Keep its partial output visible until the installer's existing trap cleans up.
+                let intermediate = self.work.path().join("release.toml");
+                let plain = fs::File::create(&intermediate)?;
+                self.export_to(&mut command);
+                checked_output(shell_io(
+                    &self.root,
+                    &mut command,
+                    self.plan.command_lines.get("resolve").copied(),
+                    None,
+                    Stdio::inherit(),
+                    plain.into(),
+                )?)?;
+                let manifest = fs::OpenOptions::new().append(true).open(&self.manifest)?;
+                let directory = downloads.file_name().unwrap().to_string_lossy();
+                let expression = format!(r#"s|", checksum = |?request={directory}", checksum = |"#);
+                let mut sed = Command::new("sed");
+                sed.arg(expression).arg(&intermediate);
+                self.export_to(&mut sed);
+                checked_output(shell_io(
+                    &self.root,
+                    &mut sed,
+                    self.plan.command_lines.get("refresh_recipe").copied(),
+                    None,
+                    Stdio::inherit(),
+                    manifest.into(),
+                )?)?;
+            } else {
+                let bytes = self.external("resolve", &mut command, true)?;
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&self.manifest)?
+                    .write_all(&bytes)?;
+            }
             Ok(())
         }
         fn resolve(&mut self) -> Result<()> {
-            let fixed = if self.plan.selection == Selection::Receipt && self.channel.is_none() {
+            let fixed = if super::accepts_ci_pins(
+                self.plan.selection == Selection::Receipt,
+                self.channel.is_some(),
+                self.plan.ignore_ci_fixed_pins,
+            ) {
                 env::var_os("CHRONO_CI_FIXED_PINS").filter(|p| !p.is_empty())
             } else {
                 None
