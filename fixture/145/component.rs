@@ -43,9 +43,42 @@ fn clear_dir(p: &Path) {
         fs::remove_dir_all(p).unwrap();
     }
 }
+fn paired_inputs(old: &mut String, request: &mut String, host: &str, policy: &str) {
+    let selections: &[(&str, &str, &str, &str)] = match host {
+        "distribution" => &[
+            ("chrono-ci", "chrono-harness/chrono-harness-ci", "v0.1.26-alpha.3", "v0.1.27"),
+            ("chrono-inputs", "chrono-harness/chrono-harness-inputs", "v0.1.17", "v0.1.18"),
+            ("chrono-judge-cost", "chrono-harness/chrono-harness-judge-cost", "v0.1.8", "v0.1.9"),
+            ("chrono-judge-mixed", "chrono-harness/chrono-harness-judge-mixed", "v0.1.11", "v0.1.12"),
+            ("chrono-pr", "chrono-harness/chrono-harness-pr", "v0.1.30", "v0.1.31"),
+            ("chrono-worktree", "chrono-harness/chrono-harness-worktree", "v0.1.27", "v0.1.28"),
+        ],
+        "test-git" => &[
+            ("chrono-ci", "chrono-harness/chrono-harness-ci", "v0.1.24", "v0.1.27"),
+        ],
+        "judge-filemap" => &[
+            ("chrono-ci", "chrono-harness/chrono-harness-ci", "v0.1.19", "v0.1.27"),
+        ],
+        "judge-routes" => &[
+            ("chrono-ci", "chrono-harness/chrono-harness-ci", "v0.1.26-alpha.1", "v0.1.27"),
+        ],
+        _ => panic!("unexpected host {host}"),
+    };
+    for (command, repo, before, after) in selections {
+        let row = format!("{command} {repo} {before}\n");
+        let field = format!("\"command\": \"{command}\",\n      \"repository\": \"{repo}\",\n      \"selector\": \"{after}\"");
+        assert_eq!(old.matches(&row).count(), 1);
+        assert_eq!(request.matches(&field).count(), 1);
+        match policy {
+            "historical" => *request = request.replace(&field, &field.replace(after, before)),
+            "current" => *old = old.replace(&row, &row.replace(before, after)),
+            _ => panic!("unexpected policy {policy}"),
+        }
+    }
+}
 fn main() {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [mock, source, candidate, dir, mode] = &args[..] else {
+    let [mock, source, candidate, dir, mode, name, policy] = &args[..] else {
         panic!("expected mock, baseline, candidate, scratch and public invocation")
     };
     let mock = mock.canonicalize().unwrap();
@@ -87,7 +120,10 @@ fn main() {
                 fs::copy(&from, harness.join(f)).unwrap();
             }
         }
-        let old = fs::read_to_string(source.join(ENTRY)).unwrap();
+        let mut old = fs::read_to_string(source.join(ENTRY)).unwrap();
+        let policy = policy.to_str().unwrap();
+        let mut request = fs::read_to_string(candidate.join(HARNESS).join("installer/request.json")).unwrap();
+        paired_inputs(&mut old, &mut request, name.to_str().unwrap(), policy);
         let table = old
             .split_once("done <<'TOOLS'\n")
             .unwrap()
@@ -143,11 +179,7 @@ fn main() {
         let installer = package.join(HARNESS).join("installer");
         fs::create_dir(&installer).unwrap();
         let published = candidate.join(HARNESS).join("installer");
-        fs::copy(
-            published.join("request.json"),
-            installer.join("request.json"),
-        )
-        .unwrap();
+        fs::write(installer.join("request.json"), request).unwrap();
         let asset = if cfg!(target_os = "macos") {
             "chrono-distribution-macos-aarch64"
         } else {
@@ -259,7 +291,7 @@ fn main() {
                 failures += 1;
             }
             println!(
-                "{kind} {case}: status {:?}, {} calls, {} file entries",
+                "{policy} {mode:?} {kind} {case}: status {:?}, {} calls, {} file entries",
                 a.0.status.code(),
                 a.1.lines().count(),
                 a.2.len()
