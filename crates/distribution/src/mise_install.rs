@@ -131,6 +131,13 @@ pub fn observe_initial_command(host_receipt: bool, declared_site: bool) -> (obse
     host_receipt || declared_site
 }
 
+/// An overlay or generated receipt records executable paths only for its binding loop.
+pub fn record_selected_path(host_receipt: bool, registered: bool, declared: bool) -> (write: bool)
+    ensures write == (host_receipt || (registered && declared)),
+{
+    host_receipt || (registered && declared)
+}
+
 /// Preserve the shell's path component rule before reading a selected registry.
 pub fn registry_segment(bytes: &[u8]) -> (ok: bool)
     ensures ok == (bytes.len() > 0
@@ -739,17 +746,29 @@ mod native {
         capture: bool,
         stdin: Stdio,
     ) -> Result<std::process::Output> {
+        let stdout = if capture {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        };
+        shell_io(root, command, source_line, definition, stdin, stdout)
+    }
+
+    fn shell_io(
+        root: &Path,
+        command: &mut Command,
+        source_line: Option<u64>,
+        definition: Option<&Path>,
+        stdin: Stdio,
+        stdout: Stdio,
+    ) -> Result<std::process::Output> {
         let name = command.get_program().to_owned();
         command_status(0)?;
         let output = command
             .current_dir(root)
             .stdin(stdin)
             .stderr(Stdio::inherit())
-            .stdout(if capture {
-                Stdio::piped()
-            } else {
-                Stdio::inherit()
-            })
+            .stdout(stdout)
             .output();
         match output {
             Ok(output) => Ok(output),
@@ -817,7 +836,7 @@ mod native {
             prefix: &str,
             step: &str,
         ) -> Result<Self> {
-            if plan.selection != Selection::HostReceipt {
+            if !plan.observes_command("work") {
                 return Ok(Self::Native(
                     tempfile::Builder::new().prefix(prefix).tempdir_in(parent)?,
                 ));
@@ -877,6 +896,7 @@ mod native {
         config_dir: PathBuf,
         ignored: OsString,
         trusted: OsString,
+        environment_exported: bool,
         manifest: PathBuf,
         receipt: String,
         programs: Vec<String>,
@@ -895,7 +915,10 @@ mod native {
         }
         fn disabled_tools(&self) -> Result<Vec<u8>> {
             let args = ["settings", "get", "disable_tools"];
-            if self.plan.selection != Selection::HostReceipt {
+            if !super::observe_initial_command(
+                self.plan.selection == Selection::HostReceipt,
+                self.plan.mise_settings_line.is_some(),
+            ) {
                 return checked(self.mise().args(args), true);
             }
             self.host_command("mise", &args, self.plan.mise_settings_line)
@@ -909,28 +932,50 @@ mod native {
             )?)
         }
         fn file_command(&self, step: &str, command: &mut Command) -> Result<()> {
-            checked_output(shell_output(
+            checked_output(self.shell_step(step, command, false)?)?;
+            Ok(())
+        }
+
+        fn shell_step(
+            &self,
+            step: &str,
+            command: &mut Command,
+            capture: bool,
+        ) -> Result<std::process::Output> {
+            let definition = match step {
+                "verified_path" | "binding_which" | "publish" | "remove_empty" | "fixed_table" => {
+                    self.plan.channel_definition.as_deref()
+                }
+                _ => None,
+            };
+            self.export_to(command);
+            shell_input(
                 &self.root,
                 command,
                 self.plan.command_lines.get(step).copied(),
-                false,
-            )?)?;
-            Ok(())
+                definition,
+                capture,
+                Stdio::inherit(),
+            )
         }
+
+        fn export_to(&self, command: &mut Command) {
+            if self.environment_exported {
+                command
+                    .env("MISE_IGNORED_CONFIG_PATHS", &self.ignored)
+                    .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
+            }
+        }
+
         fn external(&self, step: &str, command: &mut Command, capture: bool) -> Result<Vec<u8>> {
-            if self.plan.selection == Selection::HostReceipt {
-                checked_output(shell_output(
-                    &self.root,
-                    command,
-                    self.plan.command_lines.get(step).copied(),
-                    capture,
-                )?)
+            if self.plan.observes_command(step) {
+                checked_output(self.shell_step(step, command, capture)?)
             } else {
                 checked(command, capture)
             }
         }
         fn verify_file(&self, path: &Path, expected: &str) -> Result<()> {
-            if self.plan.selection != Selection::HostReceipt {
+            if !self.plan.observes_command("digest_shasum") {
                 return verify(path, expected);
             }
             use std::os::unix::fs::PermissionsExt;
@@ -949,6 +994,7 @@ mod native {
                 cmd.args(["-a", "256"]);
                 (cmd, "digest_shasum")
             };
+            self.export_to(&mut command);
             let bytes = checked_output(shell_input(
                 &self.root,
                 &mut command,
@@ -1016,6 +1062,7 @@ mod native {
                 input.rewind()?;
                 curl.arg("-D").arg(&headers).arg("-o").arg(body)
                     .arg(format!("https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"));
+                self.export_to(&mut curl);
                 if let Err(error) = report_error(
                     shell_input(
                         &self.root,
@@ -1030,7 +1077,8 @@ mod native {
                     eprintln!("Failed to read releases for {repository} (page {page}).");
                     return Err(error);
                 }
-                let bytes = checked(
+                let bytes = self.external(
+                    "page_state",
                     Command::new(seed)
                         .current_dir(&self.root)
                         .args(["resolve-install-v1", "--page-state"])
@@ -1099,7 +1147,7 @@ mod native {
                 };
                 self.verify_file(&executable, digest)?;
                 use std::os::unix::fs::PermissionsExt;
-                if self.plan.selection == Selection::HostReceipt {
+                if self.plan.observes_command("executable") {
                     self.file_command(
                         "executable",
                         Command::new("chmod").arg("700").arg(&executable),
@@ -1118,7 +1166,7 @@ mod native {
                 return fail("Invalid release repository");
             }
             let pages = downloads.join(repo);
-            if !pages.is_dir() && self.plan.selection == Selection::HostReceipt {
+            if !pages.is_dir() && self.plan.observes_command("pages") {
                 self.host_pages(&seed, &tool.repository, &pages)?;
             } else if !pages.is_dir() {
                 checked(
@@ -1135,7 +1183,8 @@ mod native {
             inputs.retain(|p| p.extension().is_some_and(|x| x == "json"));
             inputs.sort();
             let mut command = Command::new(seed);
-            let bytes = checked(
+            let bytes = self.external(
+                "resolve",
                 command
                     .current_dir(&self.root)
                     .args([
@@ -1162,15 +1211,44 @@ mod native {
             } else {
                 None
             };
-            let fixed_text = match fixed {
-                Some(path) => fs::read_to_string(path)?,
-                None => String::new(),
+            let fixed_text = match (fixed, self.plan.command_lines.get("fixed_pins")) {
+                (Some(path), Some(line)) => {
+                    let output = fs::File::create(&self.manifest)?;
+                    checked_output(shell_io(
+                        &self.root,
+                        Command::new("cat").arg(path),
+                        Some(*line),
+                        None,
+                        Stdio::inherit(),
+                        output.into(),
+                    )?)?;
+                    fs::read_to_string(&self.manifest)?
+                }
+                (path, _) => {
+                    let text = match path {
+                        Some(path) => fs::read_to_string(path)?,
+                        None => String::new(),
+                    };
+                    fs::write(&self.manifest, &text)?;
+                    text
+                }
             };
-            fs::write(&self.manifest, &fixed_text)?;
             let disabled = self.disabled_tools()?;
             let disabled = String::from_utf8(disabled).map_err(|e| e.to_string())?;
+            if self.plan.selection == Selection::Receipt
+                && self.plan.command_lines.contains_key("work")
+            {
+                fs::File::create(self.work.path().join("versions.toml"))?;
+            }
             validate_target(&self.root, self.plan.selection)?;
+            self.environment_exported = self.plan.command_lines.contains_key("version");
             let pins = self.config_dir.join("chrono-harness.toml");
+            let shell_files = self.plan.command_lines.contains_key("version");
+            let mut checksums = if shell_files {
+                Some(fs::File::create(self.work.path().join("checksums"))?)
+            } else {
+                None
+            };
             for tool in &self.plan.tools {
                 if !asset_identity::valid_name(tool.command.as_bytes()) {
                     return fail("Invalid tool name");
@@ -1181,9 +1259,23 @@ mod native {
                     .unwrap_or_else(|| tool.selector.clone());
                 let key = format!("http:{}", tool.command);
                 let disabled = disabled.contains(&format!("\"{key}\""));
-                let has_fixed = fixed_text
-                    .lines()
-                    .any(|line| line == format!("[tools.\"{key}\"]"));
+                let table = format!("[tools.\"{key}\"]");
+                let has_fixed = if !disabled
+                    && self.channel.is_none()
+                    && self.plan.command_lines.contains_key("fixed_table")
+                {
+                    match env::var_os("CHRONO_CI_FIXED_PINS").filter(|p| !p.is_empty()) {
+                        Some(path) => report_error(self.shell_step(
+                            "fixed_table",
+                            Command::new("grep").arg("-Fqx").arg(&table).arg(path),
+                            false,
+                        ))
+                        .is_ok_and(|o| o.status.success()),
+                        None => false,
+                    }
+                } else {
+                    fixed_text.lines().any(|line| line == table)
+                };
                 let source = match recipe(
                     disabled,
                     selector == "pinned",
@@ -1199,7 +1291,7 @@ mod native {
                     }
                 };
                 let receipt = self.plan.selection != Selection::MiseOverlay && selector != "pinned";
-                let settings = if self.plan.selection == Selection::HostReceipt {
+                let settings = if self.plan.observes_command("version") {
                     None
                 } else {
                     Some(
@@ -1258,10 +1350,21 @@ mod native {
                     } else {
                         (&other, &expected)
                     };
-                    self.receipt.push_str(&format!(
+                    let line = format!(
                         "{} = [\"{version}\", \"{linux}\", \"{mac}\"]\n",
                         tool.command
-                    ));
+                    );
+                    if shell_files {
+                        fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(self.work.path().join("versions.toml"))?
+                            .write_all(line.as_bytes())?;
+                    }
+                    self.receipt.push_str(&line);
+                }
+                if let Some(checksums) = &mut checksums {
+                    writeln!(checksums, "{} {expected}", tool.command)?;
                 }
                 self.selected.push(Selected {
                     name: tool.command.clone(),
@@ -1296,7 +1399,11 @@ mod native {
                         .strip_prefix("sha256:")
                         .unwrap_or(&tool.expected),
                 )?;
-                if self.plan.selection == Selection::HostReceipt {
+                if super::record_selected_path(
+                    self.plan.selection == Selection::HostReceipt,
+                    self.plan.bind_registered,
+                    self.plan.command_lines.contains_key("verified_path"),
+                ) {
                     fs::write(
                         self.work.path().join(format!("{}.path", tool.name)),
                         path.as_os_str().as_encoded_bytes(),
@@ -1318,22 +1425,31 @@ mod native {
             let legacy = self.config_dir.join("zz-chrono-harness-resolved.toml");
             if self.plan.selection == Selection::MiseOverlay {
                 if self.manifest.metadata()?.len() == 0 {
-                    return remove(&legacy);
+                    return if self.plan.observes_command("remove_empty") {
+                        self.file_command("remove_empty", Command::new("rm").arg("-f").arg(&legacy))
+                    } else {
+                        remove(&legacy)
+                    };
+                }
+                if self.plan.observes_command("publish") {
+                    return self.file_command(
+                        "publish",
+                        Command::new("mv").arg("-f").arg(&self.manifest).arg(legacy),
+                    );
                 }
                 fs::rename(&self.manifest, legacy)?;
                 return Ok(());
             }
             let directory = self.root.join(".chrono-harness/state/tool-selection");
             let receipt = directory.join("versions.toml");
-            let host = self.plan.selection == Selection::HostReceipt;
             if self.receipt.is_empty() {
-                if host {
+                if self.plan.observes_command("remove_empty") {
                     self.file_command("remove_empty", Command::new("rm").arg("-f").arg(&receipt))?;
                 } else {
                     remove(&receipt)?;
                 }
             } else {
-                if host {
+                if self.plan.observes_command("selection") {
                     self.file_command(
                         "selection",
                         Command::new("mkdir").arg("-p").arg(&directory),
@@ -1344,7 +1460,7 @@ mod native {
                 validate_target(&self.root, self.plan.selection)?;
                 let staged = self.work.path().join("versions.toml");
                 fs::write(&staged, &self.receipt)?;
-                if host {
+                if self.plan.observes_command("publish") {
                     self.file_command(
                         "publish",
                         Command::new("mv")
@@ -1356,7 +1472,7 @@ mod native {
                     fs::rename(staged, receipt)?;
                 }
             }
-            if host {
+            if self.plan.observes_command("remove_legacy") {
                 self.file_command("remove_legacy", Command::new("rm").arg("-f").arg(legacy))
             } else {
                 remove(&legacy)
@@ -1372,13 +1488,39 @@ mod native {
                     "Cannot bind installed tools through symbolic link .chrono-harness/bin",
                 );
             }
-            if self.plan.selection == Selection::HostReceipt {
+            if self.plan.observes_command("bin") {
                 self.file_command(
                     "bin",
                     Command::new("mkdir").args(["-p", ".chrono-harness/bin"]),
                 )?;
             } else {
                 fs::create_dir_all(&bin)?;
+            }
+            if self.plan.command_lines.contains_key("record_mise") {
+                use std::os::unix::fs::PermissionsExt;
+                let path = env::var_os("PATH").unwrap_or_default();
+                let found = env::split_paths(&path)
+                    .map(|dir| dir.join("mise"))
+                    .find(|p| {
+                        self.root
+                            .join(p)
+                            .metadata()
+                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    })
+                    .unwrap_or_default();
+                // The substitution is an argument to the shell's record function. Its stdout
+                // is recorded even when realpath exits unsuccessfully.
+                let mut bytes = report_error(self.shell_step(
+                    "record_mise",
+                    Command::new("realpath").arg(found),
+                    true,
+                ))
+                .map(|output| output.stdout)
+                .unwrap_or_default();
+                while bytes.last() == Some(&b'\n') {
+                    bytes.pop();
+                }
+                fs::write(self.work.path().join("mise.path"), bytes)?;
             }
             let host_programs;
             let programs = if super::read_registry(
@@ -1422,7 +1564,19 @@ mod native {
                         "Cannot bind the installed tool over .chrono-harness/bin/{name}"
                     ));
                 }
-                let path = if name == "mise" && self.plan.selection == Selection::MiseOverlay {
+                let recorded = self.work.path().join(format!("{name}.path"));
+                let path = if self.plan.observes_command("verified_path") && recorded.is_file() {
+                    use std::os::unix::ffi::OsStringExt;
+                    let mut bytes =
+                        self.external("verified_path", Command::new("cat").arg(recorded), true)?;
+                    while bytes.last() == Some(&b'\n') {
+                        bytes.pop();
+                    }
+                    PathBuf::from(OsString::from_vec(bytes))
+                } else if name == "mise"
+                    && self.plan.selection == Selection::MiseOverlay
+                    && !self.plan.command_lines.contains_key("record_mise")
+                {
                     let search = env::var_os("PATH").unwrap_or_default();
                     let located = env::split_paths(&search)
                         .map(|dir| dir.join(name))
@@ -1430,24 +1584,11 @@ mod native {
                         .ok_or_else(|| "missing mise executable".to_owned())?;
                     located.canonicalize()?
                 } else if let Some(verified) = self.verified.get(name) {
-                    if self.plan.selection == Selection::HostReceipt {
-                        use std::os::unix::ffi::OsStringExt;
-                        let mut bytes = self.external(
-                            "verified_path",
-                            Command::new("cat").arg(self.work.path().join(format!("{name}.path"))),
-                            true,
-                        )?;
-                        while bytes.last() == Some(&b'\n') {
-                            bytes.pop();
-                        }
-                        PathBuf::from(OsString::from_vec(bytes))
-                    } else {
-                        verified.clone()
-                    }
+                    verified.clone()
                 } else {
                     self.which(name, false)?
                 };
-                if self.plan.selection == Selection::HostReceipt {
+                if self.plan.observes_command("link") {
                     self.file_command(
                         "link",
                         Command::new("ln")
@@ -2021,20 +2162,22 @@ mod native {
             config_dir,
             ignored,
             trusted,
+            environment_exported: false,
             manifest,
             receipt: String::new(),
             programs,
             selected: Vec::new(),
             verified: BTreeMap::new(),
         };
-        let _traps = if plan.selection == Selection::HostReceipt {
+        let shell_scratch = matches!(&installer.work, ScratchDirectory::Host(_));
+        let _traps = if shell_scratch {
             Some(InstallTraps::install()?)
         } else {
             None
         };
         let result = asset_identity::run_transaction(&steps(), &mut installer).map(|_| ());
         let result = command_status(0).and(result);
-        if plan.selection != Selection::HostReceipt {
+        if !shell_scratch {
             return result;
         }
         let result = report_error(result);
