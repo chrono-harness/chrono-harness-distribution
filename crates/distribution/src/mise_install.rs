@@ -240,7 +240,7 @@ mod native {
         macos_sha256: String,
     }
 
-    fn validate_channel(value: &str) -> Result<()> {
+    fn validate_channel(value: &str, root: &Path, plan: &Plan) -> Result<()> {
         if matches!(value, "stable" | "preview") {
             return Ok(());
         }
@@ -250,6 +250,29 @@ mod native {
                 .any(|b| !b.is_ascii_alphanumeric() && !b".-".contains(&b))
         {
             return fail("Invalid CHRONO_TOOL_CHANNEL.");
+        }
+        if plan.selection == Selection::HostReceipt {
+            use std::io::Seek;
+            let mut input = tempfile::tempfile()?;
+            writeln!(input, "{value}")?;
+            input.rewind()?;
+            let mut grep = Command::new("grep");
+            grep.args([
+                "-Eq",
+                "^v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*)?$",
+            ]);
+            if report_error(shell_input(
+                root,
+                &mut grep,
+                plan.command_lines.get("channel").copied(),
+                false,
+                input.into(),
+            ))
+            .is_ok_and(|out| out.status.success())
+            {
+                return Ok(());
+            }
+            return fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.");
         }
         let named = value.strip_prefix('v').unwrap_or("");
         let (version, suffix) = named
@@ -532,10 +555,20 @@ mod native {
         source_line: Option<u64>,
         capture: bool,
     ) -> Result<std::process::Output> {
+        shell_input(root, command, source_line, capture, Stdio::inherit())
+    }
+
+    fn shell_input(
+        root: &Path,
+        command: &mut Command,
+        source_line: Option<u64>,
+        capture: bool,
+        stdin: Stdio,
+    ) -> Result<std::process::Output> {
         let name = command.get_program().to_owned();
         let output = command
             .current_dir(root)
-            .stdin(Stdio::inherit())
+            .stdin(stdin)
             .stderr(Stdio::inherit())
             .stdout(if capture {
                 Stdio::piped()
@@ -700,12 +733,70 @@ mod native {
             )?)?;
             Ok(())
         }
+        fn external(&self, step: &str, command: &mut Command, capture: bool) -> Result<Vec<u8>> {
+            if self.plan.selection == Selection::HostReceipt {
+                checked_output(shell_output(
+                    &self.root,
+                    command,
+                    self.plan.command_lines.get(step).copied(),
+                    capture,
+                )?)
+            } else {
+                checked(command, capture)
+            }
+        }
+        fn verify_file(&self, path: &Path, expected: &str) -> Result<()> {
+            if self.plan.selection != Selection::HostReceipt {
+                return verify(path, expected);
+            }
+            use std::os::unix::fs::PermissionsExt;
+            let search = env::var_os("PATH").unwrap_or_default();
+            let sha256sum = env::split_paths(&search).any(|dir| {
+                self.root
+                    .join(dir)
+                    .join("sha256sum")
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            });
+            let (mut command, step) = if sha256sum {
+                (Command::new("sha256sum"), "digest_sha256sum")
+            } else {
+                let mut cmd = Command::new("shasum");
+                cmd.args(["-a", "256"]);
+                (cmd, "digest_shasum")
+            };
+            let bytes = checked_output(shell_input(
+                &self.root,
+                &mut command,
+                self.plan.command_lines.get(step).copied(),
+                true,
+                fs::File::open(path)?.into(),
+            )?)?;
+            let output = String::from_utf8_lossy(&bytes);
+            let digest = output
+                .trim_end_matches('\n')
+                .split(' ')
+                .next()
+                .unwrap_or_default();
+            if digest != expected {
+                return fail(format!("SHA-256 mismatch for {}", path.display()));
+            }
+            Ok(())
+        }
         fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
             let mut command = self.mise();
             if staged {
                 command.arg("-C").arg(self.work.path());
             }
-            let bytes = checked(command.arg("which").arg(name), true)?;
+            let bytes = self.external(
+                if staged {
+                    "installed_which"
+                } else {
+                    "binding_which"
+                },
+                command.arg("which").arg(name),
+                true,
+            )?;
             use std::os::unix::ffi::OsStringExt;
             let mut path = bytes;
             while path.last() == Some(&b'\n') {
@@ -740,7 +831,16 @@ mod native {
                 input.rewind()?;
                 curl.arg("-D").arg(&headers).arg("-o").arg(body)
                     .arg(format!("https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"));
-                if let Err(error) = checked_input(&mut curl, false, input.into()) {
+                if let Err(error) = report_error(
+                    shell_input(
+                        &self.root,
+                        &mut curl,
+                        self.plan.command_lines.get("fetch_page").copied(),
+                        false,
+                        input.into(),
+                    )
+                    .and_then(checked_output),
+                ) {
                     eprintln!("Failed to read releases for {repository} (page {page}).");
                     return Err(error);
                 }
@@ -786,7 +886,8 @@ mod native {
                     "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v{}/chrono-host-release-{}?request={directory}",
                     resolver.version, self.machine
                 );
-                checked(
+                self.external(
+                    "download_seed",
                     Command::new("curl")
                         .current_dir(&self.root)
                         .args([
@@ -810,7 +911,7 @@ mod native {
                 } else {
                     &resolver.macos_sha256
                 };
-                verify(&executable, digest)?;
+                self.verify_file(&executable, digest)?;
                 use std::os::unix::fs::PermissionsExt;
                 if self.plan.selection == Selection::HostReceipt {
                     self.file_command(
@@ -945,7 +1046,12 @@ mod native {
                         || "version".to_owned(),
                         |p| format!("platforms.{p}.checksum"),
                     );
-                    let bytes = checked(
+                    let bytes = self.external(
+                        match platform {
+                            None => "version",
+                            Some(p) if p == self.platform => "checksum",
+                            Some(_) => "other_checksum",
+                        },
                         self.mise()
                             .args(["config", "get", "--file"])
                             .arg(source)
@@ -986,9 +1092,10 @@ mod native {
                 for tool in &self.selected {
                     command.arg(format!("http:{}@{}", tool.name, tool.version));
                 }
-                checked(&mut command, false)?;
+                self.external("install_selected", &mut command, false)?;
             }
-            checked(
+            self.external(
+                "install_remaining",
                 self.mise().arg("-C").arg(self.work.path()).arg("install"),
                 false,
             )?;
@@ -997,12 +1104,18 @@ mod native {
         fn verify(&mut self) -> Result<()> {
             for tool in &self.selected {
                 let path = self.which(&tool.name, true)?;
-                verify(
+                self.verify_file(
                     &path,
                     tool.expected
                         .strip_prefix("sha256:")
                         .unwrap_or(&tool.expected),
                 )?;
+                if self.plan.selection == Selection::HostReceipt {
+                    fs::write(
+                        self.work.path().join(format!("{}.path", tool.name)),
+                        path.as_os_str().as_encoded_bytes(),
+                    )?;
+                }
                 self.verified.insert(tool.name.clone(), path);
             }
             Ok(())
@@ -1131,7 +1244,20 @@ mod native {
                         .ok_or_else(|| "missing mise executable".to_owned())?;
                     located.canonicalize()?
                 } else if let Some(verified) = self.verified.get(name) {
-                    verified.clone()
+                    if self.plan.selection == Selection::HostReceipt {
+                        use std::os::unix::ffi::OsStringExt;
+                        let mut bytes = self.external(
+                            "verified_path",
+                            Command::new("cat").arg(self.work.path().join(format!("{name}.path"))),
+                            true,
+                        )?;
+                        while bytes.last() == Some(&b'\n') {
+                            bytes.pop();
+                        }
+                        PathBuf::from(OsString::from_vec(bytes))
+                    } else {
+                        verified.clone()
+                    }
                 } else {
                     self.which(name, false)?
                 };
@@ -1636,7 +1762,7 @@ mod native {
         }
         let channel = env::var("CHRONO_TOOL_CHANNEL").ok();
         if let Some(value) = &channel {
-            validate_channel(value)?;
+            validate_channel(value, &root, &plan)?;
         }
         let selected = if plan.selection == Selection::HostReceipt {
             let observe = |option| {

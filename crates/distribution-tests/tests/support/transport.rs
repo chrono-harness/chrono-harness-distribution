@@ -296,6 +296,14 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
     writeln!(log, "{}", serde_json::to_string(&(name, args)).unwrap()).unwrap();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match (name, words.as_slice()) {
+        ("sha256sum", []) | ("shasum", ["-a", "256"]) => {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            let mut input = Vec::new();
+            io::stdin().read_to_end(&mut input).unwrap();
+            println!("{}  -", hex::encode(Sha256::digest(input)));
+        }
+        ("cat", [path]) => io::stdout().write_all(&fs::read(path).unwrap()).unwrap(),
         ("uname", ["-s"]) => print!(
             "{}",
             env::var("FIXTURE_UNAME_S").unwrap_or_else(|_| if cfg!(target_os = "macos") {

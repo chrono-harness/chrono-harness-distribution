@@ -1507,7 +1507,17 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
 #[cfg(test)]
 fn host_utility_fixtures(directory: &Path) {
     let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
-    for name in ["uname", "mktemp", "rm", "mkdir", "chmod", "mv", "ln"] {
+    for name in [
+        "uname",
+        "mktemp",
+        "rm",
+        "mkdir",
+        "chmod",
+        "mv",
+        "ln",
+        "sha256sum",
+        "cat",
+    ] {
         symlink(fixture, directory.join(name)).unwrap();
     }
 }
@@ -2110,7 +2120,7 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     fs::write(config.join("chrono-harness.toml"), format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{hash}\"}}\nmacos-arm64={{checksum=\"sha256:{hash}\"}}\n")).unwrap();
     save(
         &harness.join("request.json"),
-        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"command_lines":{"platform":86,"work":93},"bind_registered":true,
+        &json!({"selection":"host-receipt","mise_settings_line":103,"registry_line":263,"command_lines":{"platform":86,"work":93,"channel":11,"download_seed":161,"digest_shasum":89,"verified_path":70},"bind_registered":true,
         "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
         "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
@@ -2202,6 +2212,31 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(channel.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
     cmd.env_remove("CHRONO_TOOL_CHANNEL")
         .env("PATH", stage.path());
+    let missing_command = |name: &str, line| {
+        if cfg!(target_os = "macos") {
+            format!("custom/install.sh: line {line}: {name}: command not found\n")
+        } else {
+            format!("custom/install.sh: {line}: {name}: not found\n")
+        }
+    };
+    let exact = cmd.env("CHRONO_TOOL_CHANNEL", "v1.2.3").output().unwrap();
+    assert_eq!(exact.status.code(), Some(1));
+    assert_eq!(
+        exact.stderr,
+        (missing_command("grep", 11)
+            + "CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.\n")
+            .as_bytes()
+    );
+    let no_curl = cmd.env("CHRONO_TOOL_CHANNEL", "stable").output().unwrap();
+    assert_eq!(no_curl.status.code(), Some(127));
+    assert_eq!(no_curl.stderr, missing_command("curl", 161).as_bytes());
+    cmd.env_remove("CHRONO_TOOL_CHANNEL");
+    fs::remove_file(stage.path().join("sha256sum")).unwrap();
+    let no_digest = cmd.output().unwrap();
+    assert_eq!(no_digest.status.code(), Some(127));
+    assert_eq!(no_digest.stderr, missing_command("shasum", 89).as_bytes());
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    symlink(fixture, stage.path().join("shasum")).unwrap();
     let failed = cmd.env("CHRONO_FAIL_MISE", "1").output().unwrap();
     assert_eq!(failed.status.code(), Some(9), "{failed:?}");
     assert_eq!(failed.stderr, b"fixture install failed\n");
@@ -2245,6 +2280,13 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
         &registry,
         &json!({"tools":[{"program":".chrono-harness/bin/fixture"},{"program":".chrono-harness/bin/nested/invalid"}]}),
     );
+    fs::remove_file(stage.path().join("cat")).unwrap();
+    let no_cat = cmd.output().unwrap();
+    assert_eq!(no_cat.status.code(), Some(127));
+    assert_eq!(no_cat.stderr, missing_command("cat", 70).as_bytes());
+    assert!(!receipt.exists());
+    assert!(!harness.join("bin/fixture").exists());
+    symlink(fixture, stage.path().join("cat")).unwrap();
     let invalid = cmd.output().unwrap();
     assert_eq!(invalid.status.code(), Some(1));
     assert_eq!(
