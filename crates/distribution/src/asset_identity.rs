@@ -856,9 +856,11 @@ pub fn platform_available<K: Ord, V>(platforms: &std::collections::BTreeMap<K, V
     -> (available: bool)
     requires
         vstd::laws_cmp::obeys_cmp::<K>(),
-        vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
         vstd::std_specs::btree::btree_map_inv(platforms),
-    ensures available == !platforms@.contains_key(*platform),
+    ensures
+        vstd::std_specs::btree::btree_map_contains_key_ensures(platforms, platform, !available),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<K>()
+            ==> available == !platforms@.contains_key(*platform),
 {
     broadcast use vstd::std_specs::btree::lemma_btree_map_contains_key_ensures_if_obeys_cmp_concrete_eq;
     !platforms.contains_key(platform)
