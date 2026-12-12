@@ -1426,6 +1426,66 @@ fn mise_request_root_selects_the_packaged_plan_and_preserves_the_host() {
     assert_eq!(fs::read(host.join(member)).unwrap(), b"caller data");
 }
 
+#[test]
+fn foreign_installation_preserves_the_first_missing_source_before_channel_selection() {
+    let stage = tempdir().unwrap();
+    let owner = stage.path().join("owner");
+    let host = stage.path().join("caller");
+    let package = owner.join("installer");
+    fs::create_dir_all(&package).unwrap();
+    fs::create_dir(&host).unwrap();
+    save(
+        &package.join("request.json"),
+        &json!({
+            "selection":"receipt", "bind_registered":false,
+            "tools":[{"command":"tool","repository":"example/tool","selector":"pinned"}],
+            "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""},
+            "foreign_startup":{
+                "installed_request":"installer/request.json",
+                "sources":[{"path":"policy.sh","line":5},{"path":"target.sh","line":6}]
+            }
+        }),
+    );
+    let public_entry = "linked installer.sh";
+    let invoke = |cwd: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .current_dir(cwd)
+            .args(["install-mise", "--host-root", ".", "--request-root"])
+            .arg(&package)
+            .args(["--request", "request.json"])
+            .env("CHRONO_TOOL_CHANNEL", "invalid!")
+            .env("CHRONO_PUBLIC_SH_ENTRY", public_entry)
+            .env("PATH", stage.path())
+            .output()
+            .unwrap()
+    };
+    let invalid_channel = b"Invalid CHRONO_TOOL_CHANNEL.\n";
+    assert_eq!(invoke(&owner).stderr, invalid_channel);
+    for (file, line) in [("policy.sh", 5), ("target.sh", 6)] {
+        let before = fs::read_dir(&host).unwrap().count();
+        let result = invoke(&host);
+        let (code, error) = if cfg!(target_os = "macos") {
+            (
+                1,
+                format!("{public_entry}: line {line}: ./{file}: No such file or directory\n"),
+            )
+        } else {
+            (
+                2,
+                format!("{public_entry}: {line}: .: cannot open ./{file}: No such file\n"),
+            )
+        };
+        assert_eq!(result.status.code(), Some(code));
+        assert_eq!(result.stderr, error.as_bytes());
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read_dir(&host).unwrap().count(), before);
+        fs::write(host.join(file), b"").unwrap();
+    }
+    let both = invoke(&host);
+    assert_eq!(both.status.code(), Some(1));
+    assert_eq!(both.stderr, invalid_channel);
+}
+
 #[cfg(test)]
 #[test]
 fn mise_install_verifies_the_actual_file_before_replacing_the_old_selection() {

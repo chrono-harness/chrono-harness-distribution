@@ -20,6 +20,49 @@ pub struct InstallRequest<'a> {
     pub member: &'a str,
 }
 
+/// Ordered observations of the files the original shell opened before installation.
+pub trait StartupFiles<E> {
+    spec fn remaining(&self) -> Seq<Result<(), E>>;
+    fn next(&mut self) -> (result: Option<Result<(), E>>)
+        ensures
+            old(self).remaining().len() == 0 ==> result == None::<Result<(), E>>
+                && final(self).remaining() == old(self).remaining(),
+            old(self).remaining().len() > 0 ==> result == Some(old(self).remaining().first())
+                && final(self).remaining() == old(self).remaining().drop_first();
+}
+
+pub open spec fn first_startup_error<E>(files: Seq<Result<(), E>>) -> Result<(), E>
+    decreases files.len(),
+{
+    if files.len() == 0 { Ok(()) } else {
+        match files.first() {
+            Ok(()) => first_startup_error(files.drop_first()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+pub fn check_startup_files<E, S: StartupFiles<E>>(files: &mut S) -> (result: Result<(), E>)
+    ensures result == first_startup_error(old(files).remaining()),
+{
+    loop
+        invariant first_startup_error(files.remaining()) == first_startup_error(old(files).remaining()),
+        decreases files.remaining().len(),
+    {
+        match files.next() {
+            Some(Ok(())) => (),
+            Some(Err(error)) => return Err(error),
+            None => return Ok(()),
+        }
+    }
+}
+
+pub fn source_open_status(macos: bool) -> (status: u8)
+    ensures status == if macos { 1u8 } else { 2u8 },
+{
+    if macos { 1 } else { 2 }
+}
+
 /// The four-argument form locates both files and installation state in the host.
 /// A packaged caller supplies a separate root for the request member only.
 pub fn install_request<'a>(args: &'a [String]) -> (request: Option<InstallRequest<'a>>)
@@ -297,6 +340,7 @@ mod native {
         // The Linux shell reports the same failure at the public entry.
         channel_definition: Option<PathBuf>,
         registry_commands: Option<RegistryCommands>,
+        foreign_startup: Option<ForeignStartup>,
         mise_settings_line: Option<u64>,
         registry_line: Option<u64>,
         #[serde(default)]
@@ -308,6 +352,63 @@ mod native {
         ignore_ci_fixed_pins: bool,
         resolver: Resolver,
     }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ForeignStartup {
+        installed_request: String,
+        sources: Vec<SourceSite>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SourceSite {
+        path: String,
+        line: u64,
+    }
+
+    struct SourceFiles<'a> {
+        host: &'a Path,
+        sites: std::slice::Iter<'a, SourceSite>,
+    }
+
+    impl super::StartupFiles<Failure> for SourceFiles<'_> {
+        fn next(&mut self) -> Option<Result<()>> {
+            let site = self.sites.next()?;
+            Some(self.open(site))
+        }
+    }
+
+    impl SourceFiles<'_> {
+        fn open(&self, site: &SourceSite) -> Result<()> {
+            let path = crate::member_path(self.host, &site.path)?;
+            fs::File::open(path).map(drop).map_err(|error| {
+                let entry = env::var_os("CHRONO_PUBLIC_SH_ENTRY").unwrap_or_else(|| "sh".into());
+                let entry = Path::new(&entry).display();
+                let macos = cfg!(target_os = "macos");
+                let reason = match (error.kind(), macos) {
+                    (io::ErrorKind::NotFound, false) => "No such file".to_owned(),
+                    _ => error
+                        .to_string()
+                        .split(" (os error")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                };
+                let line = site.line;
+                let file = &site.path;
+                let message = if macos {
+                    format!("{entry}: line {line}: ./{file}: {reason}")
+                } else {
+                    format!("{entry}: {line}: .: cannot open ./{file}: {reason}")
+                };
+                Failure {
+                    status: super::source_open_status(macos),
+                    message: Some(message),
+                }
+            })
+        }
+    }
+
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct RegistryCommands {
@@ -2173,7 +2274,15 @@ mod native {
         let request_root = Path::new(request.request_root).canonicalize()?;
         let input = crate::member_path(&request_root, request.member)?;
         let plan: Plan =
-            serde_json::from_reader(fs::File::open(input)?).map_err(|e| e.to_string())?;
+            serde_json::from_reader(fs::File::open(&input)?).map_err(|e| e.to_string())?;
+        if let Some(startup) = &plan.foreign_startup {
+            if crate::member_path(&root, &startup.installed_request)? != input {
+                super::check_startup_files(&mut SourceFiles {
+                    host: &root,
+                    sites: startup.sources.iter(),
+                })?;
+            }
+        }
         if plan.tools.is_empty() {
             checked(
                 Command::new("mise").current_dir(&root).arg("install"),
