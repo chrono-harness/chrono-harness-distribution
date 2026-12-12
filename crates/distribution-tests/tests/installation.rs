@@ -1374,6 +1374,60 @@ fn published_fetch_verifies_the_selected_bytes_before_replacing_the_destination(
 
 #[cfg(test)]
 #[test]
+fn mise_request_root_selects_the_packaged_plan_and_preserves_the_host() {
+    let stage = tempdir().unwrap();
+    let host = stage.path().join("caller");
+    let package = stage.path().join("installer with spaces");
+    fs::create_dir(&host).unwrap();
+    fs::create_dir(&package).unwrap();
+    let member = "request.json";
+    fs::write(host.join(member), b"caller data").unwrap();
+    save(
+        &package.join(member),
+        &json!({"selection":"receipt","bind_registered":false,
+            "tools":[{"command":"tool","repository":"example/tool","selector":"pinned"}],
+            "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
+    );
+    let invoke = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .current_dir(stage.path())
+            .args(["install-mise", "--host-root", "caller"])
+            .args(arguments)
+            .env("CHRONO_TOOL_CHANNEL", "invalid!")
+            .env("PATH", stage.path())
+            .output()
+            .unwrap()
+    };
+    let old = invoke(&["--request", member]);
+    assert_eq!(old.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&old.stderr).contains("expected value"));
+    let packaged = |member: &str| {
+        invoke(&[
+            "--request-root",
+            "installer with spaces",
+            "--request",
+            member,
+        ])
+    };
+    let invalid_channel = packaged(member);
+    assert_eq!(invalid_channel.status.code(), Some(1));
+    assert_eq!(invalid_channel.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
+    assert!(invalid_channel.stdout.is_empty());
+    symlink(host.join(member), package.join("linked.json")).unwrap();
+    for (member, error) in [
+        ("../caller/request.json", "invalid relative path"),
+        ("linked.json", "symlink path is not allowed"),
+    ] {
+        let result = packaged(member);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(error));
+    }
+    assert_eq!(fs::read_dir(&host).unwrap().count(), 1);
+    assert_eq!(fs::read(host.join(member)).unwrap(), b"caller data");
+}
+
+#[cfg(test)]
+#[test]
 fn mise_install_verifies_the_actual_file_before_replacing_the_old_selection() {
     let stage = tempdir().unwrap();
     let root = stage.path().join("host with spaces");
@@ -1450,12 +1504,14 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     fs::write(&fixed,format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{linux}\"}}\nmacos-arm64={{checksum=\"sha256:{mac}\"}}\n")).unwrap();
     let legacy = config.join("zz-chrono-harness-resolved.toml");
     fs::write(&legacy, b"old projection").unwrap();
+    let package = stage.path().join("packaged installer");
+    fs::create_dir(&package).unwrap();
     save(
         &state.join("config.json"),
         &json!({"tools":[{"program":".chrono-harness/bin/fixture"}]}),
     );
     save(
-        &state.join("request.json"),
+        &package.join("request.json"),
         &json!({"tools":[{"command":"fixture","repository":"example/fixture","selector":"preview"}],
         "selection":"receipt","bind_registered":true,"resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
     );
@@ -1467,7 +1523,9 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
     cmd.args(["install-mise", "--host-root"])
         .arg(&root)
-        .args(["--request", ".chrono-harness/request.json"])
+        .arg("--request-root")
+        .arg(&package)
+        .args(["--request", "request.json"])
         .env_remove("CHRONO_TOOL_CHANNEL")
         .env("CHRONO_CI_FIXED_PINS", &fixed)
         .env("PATH", stage.path())
@@ -1477,6 +1535,7 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     let receipt = state.join("state/tool-selection/versions.toml");
     let expected = format!("fixture = [\"1.2.3\", \"sha256:{linux}\", \"sha256:{mac}\"]\n");
     assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+    assert_eq!(fs::read_dir(&package).unwrap().count(), 1);
     assert_eq!(fs::read_link(state.join("bin/fixture")).unwrap(), payload);
     assert!(!legacy.exists());
     let extra = receipt.with_file_name("z");

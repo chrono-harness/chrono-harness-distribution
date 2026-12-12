@@ -14,6 +14,44 @@ use super::{
 use crate::asset_identity::{valid_hex as component_hex, valid_name as component_name};
 
 verus! {
+pub struct InstallRequest<'a> {
+    pub host: &'a str,
+    pub request_root: &'a str,
+    pub member: &'a str,
+}
+
+/// The four-argument form locates both files and installation state in the host.
+/// A packaged caller supplies a separate root for the request member only.
+pub fn install_request<'a>(args: &'a [String]) -> (request: Option<InstallRequest<'a>>)
+    ensures
+        request.is_some() == (args.len() >= 4 && args[0]@ == "--host-root"@ && (
+            (args.len() == 4 && args[2]@ == "--request"@) ||
+            (args.len() == 6 && args[2]@ == "--request-root"@ && args[4]@ == "--request"@))),
+        request.is_some() ==> {
+            let r = request.unwrap();
+            &&& r.host@ == args[1]@
+            &&& r.request_root@ == if args.len() == 4 { args[1]@ } else { args[3]@ }
+            &&& r.member@ == if args.len() == 4 { args[3]@ } else { args[5]@ }
+        },
+{
+    #[cfg(verus_keep_ghost)]
+    use super::same_text;
+    #[cfg(not(verus_keep_ghost))]
+    use crate::asset_identity::same_text;
+    if args.len() < 4 || !same_text(args[0].as_str(), "--host-root") {
+        return None;
+    }
+    let host = args[1].as_str();
+    if args.len() == 4 && same_text(args[2].as_str(), "--request") {
+        Some(InstallRequest { host, request_root: host, member: args[3].as_str() })
+    } else if args.len() == 6 && same_text(args[2].as_str(), "--request-root")
+        && same_text(args[4].as_str(), "--request") {
+        Some(InstallRequest { host, request_root: args[3].as_str(), member: args[5].as_str() })
+    } else {
+        None
+    }
+}
+
 #[derive(Clone,Copy,Debug)]
 pub enum ActionPlatform { LinuxX64, LinuxArm64, MacArm64, Unsupported }
 
@@ -2128,16 +2166,14 @@ mod native {
     }
 
     pub fn run(args: &[String]) -> Result<()> {
-        let [root_key, root, plan_key, input] = args else {
+        let Some(request) = super::install_request(args) else {
             return fail("expected install-mise --host-root ROOT --request PATH");
         };
-        if root_key != "--host-root" || plan_key != "--request" {
-            return fail("expected install-mise --host-root ROOT --request PATH");
-        }
-        let root = Path::new(root).canonicalize()?;
+        let root = Path::new(request.host).canonicalize()?;
+        let request_root = Path::new(request.request_root).canonicalize()?;
+        let input = crate::member_path(&request_root, request.member)?;
         let plan: Plan =
-            serde_json::from_reader(fs::File::open(crate::member_path(&root, input)?)?)
-                .map_err(|e| e.to_string())?;
+            serde_json::from_reader(fs::File::open(input)?).map_err(|e| e.to_string())?;
         if plan.tools.is_empty() {
             checked(
                 Command::new("mise").current_dir(&root).arg("install"),
