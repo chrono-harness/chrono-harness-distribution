@@ -124,7 +124,7 @@
         "id": "chrono-judge-workflow",
         "location": ".chrono-harness/bin/chrono-judge-workflow",
         "presence": "present",
-        "sha256": "0117a8bf9075b1ce90433d5ef492fcaf8428d7bfb72794449555e8496d062278"
+        "sha256": "086b6cb4e90567a0a53810e66cb4c23c6684ae4cb365d5261e67b316e7341cda"
       },
       {
         "id": "chrono-harness",
