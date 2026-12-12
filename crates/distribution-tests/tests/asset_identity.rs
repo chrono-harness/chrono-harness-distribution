@@ -46,8 +46,12 @@ fn release_exercises_the_locked_binary_before_upload() {
         let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).unwrap();
         let steps = workflow["jobs"]["build"]["steps"].as_sequence().unwrap();
         let Some(upload) = steps.iter().position(|step| {
-            step["uses"].as_str().is_some_and(|s| s.starts_with("actions/upload-artifact@"))
-        }) else { return false };
+            step["uses"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("actions/upload-artifact@"))
+        }) else {
+            return false;
+        };
         steps.iter().enumerate().any(|(index, step)| {
             let Some(run) = step["run"].as_str() else { return false };
             let commands: Vec<_> = run.lines().map(str::trim).collect();
@@ -64,9 +68,15 @@ fn release_exercises_the_locked_binary_before_upload() {
     let source = deployed_release();
     assert!(checks(source));
     assert!(!checks(&source.replace("-- --build", "-- --skip")));
-    let without_observer = source.lines().filter(|line| !line.contains("--example release_observation")).collect::<Vec<_>>().join("\n");
+    let without_observer = source
+        .lines()
+        .filter(|line| !line.contains("--example release_observation"))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(!checks(&without_observer));
-    assert!(!checks(&source.replace("actions/upload-artifact@", "actions/other@")));
+    assert!(!checks(
+        &source.replace("actions/upload-artifact@", "actions/other@")
+    ));
 }
 
 verus! {
