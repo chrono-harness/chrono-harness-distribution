@@ -31,7 +31,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Install the release verifier
-        uses: chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f
+        uses: chrono-harness/chrono-harness-host-release@d9b8dafd88d838d21dab8b71cba8683db0098a8c
         with:
           add-to-path: 'true'
 
@@ -51,7 +51,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Install the release verifier
-        uses: chrono-harness/chrono-harness-host-release@60cf65e4486e02c95835dfc3183f6e6ff406e07f
+        uses: chrono-harness/chrono-harness-host-release@d9b8dafd88d838d21dab8b71cba8683db0098a8c
         with:
           add-to-path: 'true'
 
