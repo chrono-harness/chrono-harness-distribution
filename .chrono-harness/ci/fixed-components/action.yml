@@ -3,8 +3,6 @@ description: Install the repository's registered Chrono CI components.
 runs:
   using: composite
   steps:
-    - id: ci
-      uses: chrono-harness/chrono-harness-ci@d383665df9a4718a5b8f13ca961a43d5224a4a8b
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@9875e3dbd1dadb63da0e6af7b323a93d59046e07
     - id: runner
@@ -25,7 +23,6 @@ runs:
       uses: chrono-harness/chrono-harness-judge-filemap@849c7c73cf4d6a8355393ac54319c1c972c28a08
     - shell: bash
       env:
-        CI_EXECUTABLE: ${{ steps.ci.outputs.executable }}
         BOOTSTRAP_EXECUTABLE: ${{ steps.host-bootstrap.outputs.executable }}
         CHRONO_CI_HARNESS_EXECUTABLE: ${{ steps.runner.outputs.executable }}
         CHRONO_CI_WORKTREE_EXECUTABLE: ${{ steps.worktree.outputs.executable }}
@@ -36,7 +33,6 @@ runs:
         CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE: ${{ steps.judge-projects.outputs.executable }}
         CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE: ${{ steps.judge-filemap.outputs.executable }}
       run: |
-        printf 'CHRONO_CI_EXECUTABLE=%s\n' "$CI_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE=%s\n' "$BOOTSTRAP_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_HARNESS_EXECUTABLE=%s\n' "$CHRONO_CI_HARNESS_EXECUTABLE" >> "$GITHUB_ENV"
         printf 'CHRONO_CI_WORKTREE_EXECUTABLE=%s\n' "$CHRONO_CI_WORKTREE_EXECUTABLE" >> "$GITHUB_ENV"

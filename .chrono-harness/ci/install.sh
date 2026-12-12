@@ -62,7 +62,6 @@ for tool do
             chrono-judge-registration) executable=${CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE:?missing fixed chrono-judge-registration from the installation Action} ;;
             chrono-judge-projects) executable=${CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE:?missing fixed chrono-judge-projects from the installation Action} ;;
             chrono-judge-filemap) executable=${CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE:?missing fixed chrono-judge-filemap from the installation Action} ;;
-            chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci from the installation Action} ;;
             chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap from the installation Action} ;;
         esac
     fi
