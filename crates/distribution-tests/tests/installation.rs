@@ -1708,6 +1708,26 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
         assert_eq!(stderr, error.as_bytes());
         assert_eq!(fs::read(&receipt).unwrap(), prior);
     }
+    plan["resolver"]["output"] = json!("mise-tool-with-sed");
+    plan["command_lines"] = json!({"refresh_recipe": 196});
+    save(&request, &plan);
+    let (calls, stderr) = run(&[], 127);
+    assert!(
+        calls
+            .iter()
+            .any(|(_, args)| args.iter().any(|a| a == "--mise-tool"))
+    );
+    assert!(String::from_utf8_lossy(&stderr).contains("sed:"));
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    symlink(model, stage.path().join("sed")).unwrap();
+    let (calls, stderr) = run(&[("FIXTURE_SED_ERROR", "1")], 23);
+    assert_eq!(stderr, b"sed fixture failed\n");
+    assert!(calls.iter().any(|(name, _)| name == "sed"));
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    let (calls, _) = run(&[], 0);
+    assert_eq!(calls.iter().filter(|(name, _)| name == "sed").count(), 2);
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    plan["resolver"].as_object_mut().unwrap().remove("output");
     plan["selection"] = json!("mise-overlay");
     save(&request, &plan);
     run(&[("CHRONO_TOOL_CHANNEL", "stable")], 0);

@@ -581,7 +581,7 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             "chrono-host-release",
             [
                 "resolve-install-v1",
-                "--fresh-mise-tool",
+                "--fresh-mise-tool" | "--mise-tool",
                 command,
                 "example/project",
                 selector,
@@ -610,6 +610,32 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             };
             let recipe = fs::read_to_string(fixture.join(format!("{command}.toml"))).unwrap();
             print!("{}", recipe.replace("VERSION", version));
+        }
+        ("sed", [expression, path]) => {
+            assert!(Path::new(path).ends_with("release.toml"));
+            let suffix = expression
+                .strip_prefix(r#"s|", checksum = |?request="#)
+                .and_then(|s| s.strip_suffix(r#"", checksum = |"#))
+                .unwrap();
+            assert!(suffix.starts_with("chrono-install."));
+            let raw = fs::read_to_string(path).unwrap();
+            if env::var_os("FIXTURE_SED_ERROR").is_some() {
+                print!("partial sed output");
+                eprintln!("sed fixture failed");
+                process::exit(23);
+            }
+            print!(
+                "{}",
+                raw.lines()
+                    .map(|line| {
+                        line.replacen(
+                            r#"", checksum = "#,
+                            &format!(r#"?request={suffix}", checksum = "#),
+                            1,
+                        ) + "\n"
+                    })
+                    .collect::<String>()
+            );
         }
         _ => panic!("unexpected install command: {name} {args:?}"),
     }
