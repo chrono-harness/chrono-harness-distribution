@@ -739,17 +739,29 @@ mod native {
         capture: bool,
         stdin: Stdio,
     ) -> Result<std::process::Output> {
+        let stdout = if capture {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        };
+        shell_io(root, command, source_line, definition, stdin, stdout)
+    }
+
+    fn shell_io(
+        root: &Path,
+        command: &mut Command,
+        source_line: Option<u64>,
+        definition: Option<&Path>,
+        stdin: Stdio,
+        stdout: Stdio,
+    ) -> Result<std::process::Output> {
         let name = command.get_program().to_owned();
         command_status(0)?;
         let output = command
             .current_dir(root)
             .stdin(stdin)
             .stderr(Stdio::inherit())
-            .stdout(if capture {
-                Stdio::piped()
-            } else {
-                Stdio::inherit()
-            })
+            .stdout(stdout)
             .output();
         match output {
             Ok(output) => Ok(output),
@@ -817,7 +829,7 @@ mod native {
             prefix: &str,
             step: &str,
         ) -> Result<Self> {
-            if plan.selection != Selection::HostReceipt {
+            if !plan.observes_command("work") {
                 return Ok(Self::Native(
                     tempfile::Builder::new().prefix(prefix).tempdir_in(parent)?,
                 ));
@@ -895,7 +907,10 @@ mod native {
         }
         fn disabled_tools(&self) -> Result<Vec<u8>> {
             let args = ["settings", "get", "disable_tools"];
-            if self.plan.selection != Selection::HostReceipt {
+            if !super::observe_initial_command(
+                self.plan.selection == Selection::HostReceipt,
+                self.plan.mise_settings_line.is_some(),
+            ) {
                 return checked(self.mise().args(args), true);
             }
             self.host_command("mise", &args, self.plan.mise_settings_line)
@@ -1162,13 +1177,35 @@ mod native {
             } else {
                 None
             };
-            let fixed_text = match fixed {
-                Some(path) => fs::read_to_string(path)?,
-                None => String::new(),
+            let fixed_text = match (fixed, self.plan.command_lines.get("fixed_pins")) {
+                (Some(path), Some(line)) => {
+                    let output = fs::File::create(&self.manifest)?;
+                    checked_output(shell_io(
+                        &self.root,
+                        Command::new("cat").arg(path),
+                        Some(*line),
+                        None,
+                        Stdio::inherit(),
+                        output.into(),
+                    )?)?;
+                    fs::read_to_string(&self.manifest)?
+                }
+                (path, _) => {
+                    let text = match path {
+                        Some(path) => fs::read_to_string(path)?,
+                        None => String::new(),
+                    };
+                    fs::write(&self.manifest, &text)?;
+                    text
+                }
             };
-            fs::write(&self.manifest, &fixed_text)?;
             let disabled = self.disabled_tools()?;
             let disabled = String::from_utf8(disabled).map_err(|e| e.to_string())?;
+            if self.plan.selection == Selection::Receipt
+                && self.plan.command_lines.contains_key("work")
+            {
+                fs::File::create(self.work.path().join("versions.toml"))?;
+            }
             validate_target(&self.root, self.plan.selection)?;
             let pins = self.config_dir.join("chrono-harness.toml");
             for tool in &self.plan.tools {
@@ -2027,14 +2064,15 @@ mod native {
             selected: Vec::new(),
             verified: BTreeMap::new(),
         };
-        let _traps = if plan.selection == Selection::HostReceipt {
+        let shell_scratch = matches!(&installer.work, ScratchDirectory::Host(_));
+        let _traps = if shell_scratch {
             Some(InstallTraps::install()?)
         } else {
             None
         };
         let result = asset_identity::run_transaction(&steps(), &mut installer).map(|_| ());
         let result = command_status(0).and(result);
-        if plan.selection != Selection::HostReceipt {
+        if !shell_scratch {
             return result;
         }
         let result = report_error(result);
