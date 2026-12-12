@@ -55,7 +55,7 @@ fn main() {
     fs::create_dir(&parent).unwrap();
     let mut failures = 0;
     {
-        let kind = "runner";
+        let kind = "host";
         let registered = false;
         let host = dir.join(kind);
         let helpers = host.join("path");

@@ -1,4 +1,4 @@
-name: Published installer through the original Runner command
+name: Fixed tool selections in Diagnostics and Inputs
 on:
   push:
     branches: [fixture/229-rendered-installers]
@@ -10,6 +10,15 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
+        host:
+          - repository: chrono-harness/chrono-harness-diagnostics
+            name: diagnostics
+            head: 37267b51f53489afed46b37e6266f650c7e516ae
+            base: f12f3c854515cc9050f1f529bfb76f5f83aea8be
+          - repository: chrono-harness/chrono-harness-inputs
+            name: inputs
+            head: 48e1ca4b4e253645a91d766199c75ebf80cee004
+            base: e9892ab4b19c9fa36716159a35cb7ccad79fd50e
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -17,8 +26,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: chrono-harness/chrono-harness-runner
-          ref: 3cc2eb287efb2982ea6554170ab8486cdafc6f44
+          repository: ${{ matrix.host.repository }}
+          ref: ${{ matrix.host.head }}
           path: component
           fetch-depth: 2
           persist-credentials: false
@@ -26,10 +35,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C component rev-parse HEAD^)" = 23237743e79d2f2f5b9945b30614a7cac583af10
+          test "$(git -C component rev-parse HEAD^)" = "${{ matrix.host.base }}"
           mkdir -p "$RUNNER_TEMP/original/.chrono-harness"
           git -C component show HEAD^:.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
-      - name: Compare the published asset through the original Runner command
+      - name: Compare the published asset through the original host command
         shell: bash
         run: |
           set -euo pipefail
@@ -40,9 +49,33 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: runner-commands-${{ matrix.os }}
+          name: ${{ matrix.host.name }}-commands-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/component.txt
             ${{ runner.temp }}/component.stderr
           retention-days: 2
           if-no-files-found: ignore
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca
+        with:
+          version: 2026.11.12
+          cache: false
+          install: false
+      - name: Run the host's first and repeat installation
+        working-directory: component
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mise trust
+          mise run harness-setup
+          receipt=.chrono-harness/state/tool-selection/versions.toml
+          if test -f "$receipt"; then cp "$receipt" "$RUNNER_TEMP/initial-receipt"; fi
+          mise run harness-setup
+          if test -f "$RUNNER_TEMP/initial-receipt"; then
+            cmp "$RUNNER_TEMP/initial-receipt" "$receipt"
+          else
+            test ! -e "$receipt"
+          fi
+          mise exec -- "${{ matrix.host.name == 'diagnostics' && 'chrono-diagnostics' || 'chrono-inputs' }}" --version
