@@ -1772,6 +1772,11 @@
             "kind": "runtime-input",
             "from": "input:native-usr-libexec-gcc-x86-64-linux-gnu-13-collect2",
             "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "environment:RUNNER_TEMP",
+            "to": "operation:prepare.check.ci"
           }
         ]
       },
@@ -2002,6 +2007,11 @@
             "kind": "runtime-input",
             "from": "input:native-applications-xcode-16-4-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ld",
             "to": "project:distribution-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "environment:RUNNER_TEMP",
+            "to": "operation:prepare.check.ci"
           }
         ]
       },
