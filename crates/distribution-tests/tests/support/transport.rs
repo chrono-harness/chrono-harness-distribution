@@ -393,6 +393,46 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 env::var("FIXTURE_DISABLED").unwrap_or_else(|_| "[]".into())
             );
         }
+        (
+            "jq",
+            [
+                "-er",
+                "--arg",
+                "platform",
+                platform,
+                query,
+                ".chrono-harness/config.json",
+            ],
+        ) => {
+            use sha2::{Digest, Sha256};
+            assert!(matches!(*platform, "linux-x86_64" | "macos-aarch64"));
+            // The full query argument in Copier's registered checkout.
+            assert_eq!(
+                hex::encode(Sha256::digest(query.as_bytes())),
+                "bc70d7d264f368add9ff8086905372638f2d136f64c3139298873f9f915a2f1b"
+            );
+            if let Ok(selected) = env::var("FIXTURE_REGISTRY_PATH") {
+                println!("{selected}");
+            } else {
+                eprintln!("fixture selector rejected config");
+                process::exit(5);
+            }
+        }
+        (
+            "jq",
+            [
+                "-er",
+                r#".tools[].program | select(startswith(".chrono-harness/bin/"))"#,
+                path,
+            ],
+        ) => {
+            assert_eq!(*path, "./.chrono-harness/selected file.json");
+            if fs::read(path).unwrap().is_empty() {
+                process::exit(4);
+            }
+            eprintln!("fixture could not read programs");
+            process::exit(23);
+        }
         ("jq", ["-c", "input_line_number, .tools", path]) => {
             if env::var_os("FIXTURE_JQ_READ_ERROR").is_some() {
                 eprintln!("jq: error: Could not open file {path}: No such file or directory");
