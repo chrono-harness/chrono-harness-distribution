@@ -30,7 +30,7 @@
 
 调用方持有包内清单身份时，运行 `chrono-distribution fetch-published --repository OWNER/REPO --tag TAG --asset NAME --output FILE -- VERIFIER [ARG...]`。该入口使用已认证的 GitHub CLI 读取已发布标签和完整资产列表，按资产 ID 下载暂存文件。它核对发布方声明的长度及提供的 SHA-256，再把暂存路径作为最后一个参数传给调用方的只读校验命令。命令须以退出码报告结果。校验全部通过后才原子替换 FILE。
 
-Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。PATH 相对于宿主，列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。
+Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。默认从宿主读取 PATH。随启动器分发请求时，使用 `--host-root ROOT --request-root DIR --request PATH` 从 DIR 读取请求。PATH 必须是所选目录内的相对成员。安装配置与收据始终位于 ROOT 中。请求列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。
 
 宿主可在 request 的 `command_lines.channel` 和 `command_lines.platform` 登记原 sh 命令的行号。声明前者时，安装器用宿主 grep 核对精确标签；声明后者时，安装器从 uname 读取实际平台。缺失命令的诊断使用启动器传入的 `CHRONO_PUBLIC_SH_ENTRY`。原通道函数来自 sourced 文件的宿主可用 `channel_definition` 登记该路径，供 macOS sh 风格的诊断使用。
 
