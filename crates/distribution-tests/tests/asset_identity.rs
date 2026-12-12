@@ -30,6 +30,46 @@ use policy::cli;
 mod cli;
 
 verus! {
+fn deployed_release() -> &'static str {
+    include_str!("../../../.github/workflows/release.yml")
+}
+
+fn exercise_before_upload(build: usize, exercise: usize, step: usize, upload: usize) -> (ok: bool)
+    ensures ok == (build < exercise && step < upload),
+{ build < exercise && step < upload }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn release_exercises_the_locked_binary_before_upload() {
+    let checks = |source: &str| {
+        let workflow: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).unwrap();
+        let steps = workflow["jobs"]["build"]["steps"].as_sequence().unwrap();
+        let Some(upload) = steps.iter().position(|step| {
+            step["uses"].as_str().is_some_and(|s| s.starts_with("actions/upload-artifact@"))
+        }) else { return false };
+        steps.iter().enumerate().any(|(index, step)| {
+            let Some(run) = step["run"].as_str() else { return false };
+            let commands: Vec<_> = run.lines().map(str::trim).collect();
+            let build = commands.iter().position(|line| *line ==
+                "cargo build --release --locked --manifest-path crates/distribution/Cargo.toml");
+            let exercise = commands.iter().position(|line| *line ==
+                "cargo run --quiet --release --locked --manifest-path crates/distribution-tests/Cargo.toml --example release_observation -- --build");
+            step.get("if").is_none()
+                && step.get("continue-on-error").is_none()
+                && step["env"]["PLATFORM"] == "${{ matrix.platform }}"
+                && matches!((build, exercise), (Some(b), Some(e)) if exercise_before_upload(b, e, index, upload))
+        })
+    };
+    let source = deployed_release();
+    assert!(checks(source));
+    assert!(!checks(&source.replace("-- --build", "-- --skip")));
+    let without_observer = source.lines().filter(|line| !line.contains("--example release_observation")).collect::<Vec<_>>().join("\n");
+    assert!(!checks(&without_observer));
+    assert!(!checks(&source.replace("actions/upload-artifact@", "actions/other@")));
+}
+
+verus! {
 fn deployed_native_check() -> (&'static str, &'static str) {
     (include_str!("../../../check.sh"),
      include_str!("../../../.chrono-harness/ci/native-check.json"))
