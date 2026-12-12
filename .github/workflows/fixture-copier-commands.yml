@@ -1,7 +1,7 @@
-name: Original Copier installer command and file observations
+name: Published installer against three Copier hosts and the Distribution checkout
 on:
   push:
-    branches: [fixture/145-copier-commands]
+    branches: [fixture/229-rendered-installers]
 permissions:
   contents: read
 jobs:
@@ -18,25 +18,48 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: chrono-harness/chrono-harness-copier
-          ref: 5de9e3f7f7fcf35884e3b8c093f3e189bfd9d190
+          ref: 86bed8bd55ce8497ae9d56e3b6e4f828468b8d95
           path: legacy
           persist-credentials: false
-      - name: Build the production binary and render the original Copier host
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-copier
+          ref: 4642ceb400e2938b58d2023e1aad3ab760fd782b
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2efdaae026b7cb162434a5ce92ffcc9a6897b9cf
+          path: component
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Render the two actual host configurations at both revisions
         shell: bash
         run: |
-          rustup toolchain install 1.95.0 --profile minimal --no-self-update
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --release --locked --manifest-path crates/distribution/Cargo.toml
+          set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -r legacy/tests/requirements.txt
-          "$RUNNER_TEMP/venv/bin/copier" copy --defaults --skip-tasks --vcs-ref HEAD \
-            --data-file legacy/.chrono-harness/template-answers.yml legacy "$RUNNER_TEMP/rendered"
-          "$RUNNER_TEMP/venv/bin/copier" copy --defaults --skip-tasks --vcs-ref HEAD --data-file legacy/.chrono-harness/template-answers.yml -d generate_check=false legacy "$RUNNER_TEMP/simple"
-      - name: Compare both installation receipts and all public entries
+          for revision in legacy candidate; do
+            for profile in registered simple; do
+              options=()
+              if test "$profile" = simple; then options=(-d generate_check=false); fi
+              "$RUNNER_TEMP/venv/bin/copier" copy --defaults --skip-tasks --vcs-ref HEAD \
+                --data-file "$revision/.chrono-harness/template-answers.yml" "${options[@]}" \
+                "$revision" "$RUNNER_TEMP/$revision-$profile"
+            done
+          done
+          mkdir -p "$RUNNER_TEMP/original/.chrono-harness"
+          git -C component show HEAD^:.chrono-harness/install-tools.sh > "$RUNNER_TEMP/original/.chrono-harness/install-tools.sh"
+      - name: Compare published assets through the four original commands
         shell: bash
         run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update
           rustc +1.95.0 --edition 2021 fixture/145/compare.rs -o "$RUNNER_TEMP/compare"
           rustc +1.95.0 --edition 2021 fixture/145/tool.rs -o "$RUNNER_TEMP/mock"
-          "$RUNNER_TEMP/compare" "$RUNNER_TEMP/target/release/chrono-distribution" "$RUNNER_TEMP/mock" legacy "$RUNNER_TEMP/rendered" "$RUNNER_TEMP/simple" "$RUNNER_TEMP/replay" > "$RUNNER_TEMP/result.txt" 2> "$RUNNER_TEMP/replay.stderr"
+          rustc +1.95.0 --edition 2021 fixture/145/component.rs -o "$RUNNER_TEMP/component"
+          "$RUNNER_TEMP/compare" "$RUNNER_TEMP/mock" legacy "$RUNNER_TEMP/legacy-registered" "$RUNNER_TEMP/legacy-simple" candidate "$RUNNER_TEMP/candidate-registered" "$RUNNER_TEMP/candidate-simple" "$RUNNER_TEMP/replay" > "$RUNNER_TEMP/result.txt" 2> "$RUNNER_TEMP/replay.stderr"
+          "$RUNNER_TEMP/component" "$RUNNER_TEMP/mock" "$RUNNER_TEMP/original" component "$RUNNER_TEMP/replay-component" > "$RUNNER_TEMP/component.txt" 2> "$RUNNER_TEMP/component.stderr"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -44,5 +67,7 @@ jobs:
           path: |
             ${{ runner.temp }}/result.txt
             ${{ runner.temp }}/replay.stderr
+            ${{ runner.temp }}/component.txt
+            ${{ runner.temp }}/component.stderr
           retention-days: 2
           if-no-files-found: ignore

@@ -65,6 +65,15 @@ fn main() {
             io::stdin().read_to_end(&mut data).unwrap();
             assert_eq!(data, b"\n");
         }
+        ("chrono-host-release", ["resolve-install-v1", "--download-pages", _, directory]) => {
+            if env::var("REPLAY_FAIL").as_deref() == Ok("download-pages") {
+                eprintln!("recorded download-pages failure");
+                process::exit(41);
+            }
+            let directory = Path::new(directory);
+            fs::create_dir(directory).unwrap();
+            fs::write(directory.join("00000000000000000001.json"), b"[]").unwrap();
+        }
         ("chrono-host-release", ["resolve-install-v1", "--page-state", _]) => println!("done"),
         ("chrono-host-release", ["resolve-install-v1", "--fresh-mise-tool", cmd, ..]) => {
             println!("[tools.\"http:{cmd}\"]\nversion=\"1.2.3\"")

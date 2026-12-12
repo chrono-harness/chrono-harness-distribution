@@ -9,13 +9,6 @@ use std::{
 const ENTRY: &str = ".chrono-harness/install-tools.sh";
 const HARNESS: &str = ".chrono-harness";
 const CONF: &str = ".config/mise/conf.d";
-fn line(script: &str, text: &str) -> usize {
-    script
-        .lines()
-        .position(|s| s.contains(text))
-        .unwrap_or_else(|| panic!("missing: {text}"))
-        + 1
-}
 fn state(dir: &Path, base: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
     if !dir.exists() {
         return;
@@ -52,20 +45,20 @@ fn clear_dir(p: &Path) {
 }
 fn main() {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [binary, mock, owner, rendered, no_registry, dir] = &args[..] else {
-        panic!("expected binary, tool mock, owner and two rendered hosts, and scratch directory")
+    let [mock, owner, rendered, no_registry, new_owner, new_rendered, new_simple, dir] = &args[..]
+    else {
+        panic!("expected mock, three original hosts, three candidate hosts, and scratch directory")
     };
-    let binary = binary.canonicalize().unwrap();
     let mock = mock.canonicalize().unwrap();
     fs::create_dir(dir).unwrap();
     let dir = dir.canonicalize().unwrap();
     let parent = dir.join("temp");
     fs::create_dir(&parent).unwrap();
     let mut failures = 0;
-    for (kind, source, format, registered) in [
-        ("owner", owner, "mise-overlay", true),
-        ("rendered", rendered, "receipt", true),
-        ("simple", no_registry, "receipt", false),
+    for (kind, source, candidate, registered) in [
+        ("owner", owner, new_owner, true),
+        ("rendered", rendered, new_rendered, true),
+        ("simple", no_registry, new_simple, false),
     ] {
         let host = dir.join(kind);
         let helpers = host.join("path");
@@ -91,18 +84,13 @@ fn main() {
         }
         let harness = host.join(HARNESS);
         fs::create_dir(&harness).unwrap();
-        let mut policy = None;
         for f in ["install-policy.sh", "install-target.sh"] {
             let from = source.join(HARNESS).join(f);
             if from.is_file() {
                 fs::copy(&from, harness.join(f)).unwrap();
-                if f == "install-policy.sh" {
-                    policy = Some(fs::read_to_string(from).unwrap());
-                }
             }
         }
         let old = fs::read_to_string(source.join(ENTRY)).unwrap();
-        let policy_script = policy.as_deref().unwrap_or(&old);
         let table = old
             .split_once("done <<'TOOLS'\n")
             .unwrap()
@@ -110,15 +98,10 @@ fn main() {
             .split_once("\nTOOLS\n")
             .unwrap()
             .0;
-        let mut tools = Vec::new();
         let mut disabled = Vec::new();
         for row in table.lines() {
             let cols: Vec<_> = row.split_whitespace().collect();
             assert_eq!(cols.len(), 3);
-            tools.push(format!(
-                r#"{{"command":"{}","repository":"{}","selector":"{}"}}"#,
-                cols[0], cols[1], cols[2]
-            ));
             if cols[0] != "chrono-cache" {
                 disabled.push(format!(r#""http:{}""#, cols[0]));
             }
@@ -136,99 +119,21 @@ fn main() {
         } else {
             hashes[1]
         };
-        let seed_version = old
-            .split_once("chrono-harness-host-release/releases/download/v")
-            .unwrap()
-            .1
-            .split('/')
-            .next()
-            .unwrap();
-        let mut sites = BTreeMap::new();
-        for (key, text) in [
-            ("work", "work=$(mktemp"),
-            ("cleanup_work", "rm -rf -- \"$work\""),
-            ("cleanup_downloads", "rm -rf -- \"$downloads\""),
-            ("platform", "select_platform \"$("),
-            ("downloads", "downloads=$(mktemp"),
-            ("download_seed", "curl --disable"),
-            ("executable", "chmod 700"),
-            ("pages", "mkdir \"$pages\""),
-            ("fetch_page", "if curl "),
-            ("page_state", "state=$("),
-            ("resolve", "--fresh-mise-tool"),
-            ("version", "version=$(mise config"),
-            ("checksum", "expected=$(mise config"),
-            ("digest_sha256sum", "digest=$(sha256sum"),
-            ("digest_shasum", "digest=$(shasum"),
-            ("install_selected", "then mise -C"),
-            ("install_remaining", "mise -C \"$work\" install\n"),
-            ("installed_which", "executable=$(mise -C"),
-        ] {
-            let n = if key == "install_remaining" {
-                old.lines()
-                    .position(|s| s == "mise -C \"$work\" install")
-                    .unwrap()
-                    + 1
-            } else {
-                line(&old, text)
-            };
-            sites.insert(key, n);
-        }
-        for (key, text) in [
-            ("publish", "mv -f \"$1\""),
-            ("remove_empty", "rm -f \"$3\""),
-            ("binding_which", "selected=$(mise which"),
-            ("verified_path", "selected=$(cat"),
-        ] {
-            sites.insert(key, line(policy_script, text));
-        }
-        if registered {
-            sites.insert("bin", line(&old, "mkdir -p \"$bin\""));
-            sites.insert("link", line(&old, "ln -sfn"));
-        }
-        if format == "mise-overlay" {
-            sites.insert("record_mise", line(&old, "record_verified_executable mise"));
+        let launch = fs::read_to_string(candidate.join(ENTRY)).unwrap();
+        let installer = harness.join("installer");
+        fs::create_dir(&installer).unwrap();
+        let published = candidate.join(HARNESS).join("installer");
+        fs::copy(
+            published.join("request.json"),
+            installer.join("request.json"),
+        )
+        .unwrap();
+        let asset = if cfg!(target_os = "macos") {
+            "chrono-distribution-macos-aarch64"
         } else {
-            for (key, text) in [
-                ("fixed_pins", "cat \"$fixed_pins\""),
-                ("fixed_table", "grep -Fqx"),
-                ("other_checksum", "other=$(mise config"),
-                ("selection", "mkdir -p \"$selection\""),
-                ("remove_legacy", "rm -f \"$legacy\""),
-            ] {
-                sites.insert(key, line(&old, text));
-            }
-        }
-        let lines = sites
-            .iter()
-            .map(|(k, v)| format!(r#""{k}":{v}"#))
-            .collect::<Vec<_>>()
-            .join(",");
-        let registry = if registered {
-            format!(
-                r#","registry_commands":{{"selector_linux":{},"selector_macos":{},"programs":{}}}"#,
-                line(&old, "config=$(jq"),
-                line(&old, "end' \"$registry\""),
-                line(&old, "programs=$(jq")
-            )
-        } else {
-            String::new()
+            "chrono-distribution-linux-x86_64"
         };
-        let definition = if kind == "owner" {
-            r#","channel_definition":"./.chrono-harness/install-policy.sh""#
-        } else {
-            ""
-        };
-        let plan = format!(
-            r#"{{"tools":[{}],"selection":"{format}","bind_registered":{registered},"command_lines":{{{lines}}},"mise_settings_line":{}{registry}{definition},"resolver":{{"version":"{seed_version}","linux_sha256":"{}","macos_sha256":"{}"}}}}"#,
-            tools.join(","),
-            line(&old, "disabled=$(mise settings"),
-            hashes[1],
-            hashes[0]
-        );
-        fs::write(harness.join("request.json"), plan).unwrap();
-        symlink(&binary, harness.join("chrono-distribution")).unwrap();
-        let launch="#!/bin/sh\nCHRONO_PUBLIC_SH_ENTRY=$0 exec .chrono-harness/chrono-distribution install-mise --host-root . --request .chrono-harness/request.json\n";
+        fs::copy(published.join(asset), installer.join(asset)).unwrap();
         fs::create_dir(host.join("installed")).unwrap();
         fs::write(host.join("installed/chrono-cache"), b"fixture binary cache").unwrap();
         fs::write(host.join("pins"), "[tools.\"http:chrono-cache\"]\n").unwrap();
@@ -242,6 +147,7 @@ fn main() {
             ("publish refused", "rm", "", false, false),
             ("existing destination", "", "", false, true),
             ("dynamic success", "", "stable", false, false),
+            ("download-pages rejected", "download-pages", "stable", false, false),
             ("download rejected", "curl", "preview", false, false),
             ("fixed receipt", "", "", true, false),
             ("link refused", "ln", "", false, false),
@@ -298,7 +204,7 @@ fn main() {
                 )
             };
             let a = replay(&old);
-            let b = replay(launch);
+            let b = replay(&launch);
             if let Some(missing) = fail.strip_prefix('-') {
                 symlink(&mock, helpers.join(missing)).unwrap();
             }
@@ -318,7 +224,7 @@ fn main() {
             );
             count += 1;
         }
-        assert_eq!(count, 21);
+        assert_eq!(count, 22);
     }
     assert_eq!(failures, 0, "differential cases");
 }
