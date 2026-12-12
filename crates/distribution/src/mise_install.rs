@@ -123,6 +123,13 @@ pub fn install_platform(system: &str, machine: &str) -> (platform: ActionPlatfor
     else { ActionPlatform::Unsupported }
 }
 
+/// A trapped signal overrides the subprocess status with the installer's exit code.
+pub fn interrupted_status(interrupted: bool, status: u8) -> (code: u8)
+    ensures code == if interrupted { 1u8 } else { status },
+{
+    if interrupted { 1 } else { status }
+}
+
 pub fn shell_lookup_status(missing: bool, denied: bool, macos: bool) -> (code: u8)
     ensures code == if missing || (denied && !macos) { 127u8 } else { 1u8 },
 {
@@ -524,19 +531,81 @@ mod native {
         checked_output(command.output()?)
     }
 
-    fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {
-        if output.status.success() {
-            Ok(output.stdout)
+    // Signal handlers only set this flag. Diagnostics, waits and cleanup run on the main thread.
+    static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    extern "C" fn interrupt_install(_: libc::c_int) {
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    struct InstallTraps(Vec<(libc::c_int, libc::sigaction)>);
+
+    impl InstallTraps {
+        fn install() -> Result<Self> {
+            let mut traps = Self(Vec::new());
+            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+                // sigaction initializes previous on success. Preserve a signal ignored on entry,
+                // just as a non-interactive shell does; restore each installed action on drop.
+                unsafe {
+                    let mut previous: libc::sigaction = std::mem::zeroed();
+                    if libc::sigaction(signal, std::ptr::null(), &mut previous) != 0 {
+                        return Err(io::Error::last_os_error().into());
+                    }
+                    if previous.sa_sigaction == libc::SIG_IGN {
+                        continue;
+                    }
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = interrupt_install as *const () as libc::sighandler_t;
+                    action.sa_flags = libc::SA_RESTART;
+                    libc::sigemptyset(&mut action.sa_mask);
+                    if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                        return Err(io::Error::last_os_error().into());
+                    }
+                    traps.0.push((signal, previous));
+                }
+            }
+            Ok(traps)
+        }
+    }
+
+    impl Drop for InstallTraps {
+        fn drop(&mut self) {
+            for (signal, previous) in self.0.drain(..).rev() {
+                // Each action was read from this signal before installing the temporary trap.
+                unsafe {
+                    libc::sigaction(signal, &previous, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+
+    fn take_interrupt() -> bool {
+        INTERRUPTED.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn command_status(status: u8) -> Result<()> {
+        let code = super::interrupted_status(take_interrupt(), status);
+        if code == 0 {
+            Ok(())
         } else {
-            let code = output
-                .status
-                .code()
-                .unwrap_or_else(|| 128 + output.status.signal().unwrap_or(1));
             Err(Failure {
-                status: u8::try_from(code).unwrap_or(1),
+                status: code,
                 message: None,
             })
         }
+    }
+
+    fn child_status(output: &std::process::Output) -> u8 {
+        let code = output
+            .status
+            .code()
+            .unwrap_or_else(|| 128 + output.status.signal().unwrap_or(1));
+        u8::try_from(code).unwrap_or(1)
+    }
+
+    fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {
+        command_status(child_status(&output))?;
+        Ok(output.stdout)
     }
 
     fn verify(path: &Path, expected: &str) -> Result<()> {
@@ -566,6 +635,7 @@ mod native {
         stdin: Stdio,
     ) -> Result<std::process::Output> {
         let name = command.get_program().to_owned();
+        command_status(0)?;
         let output = command
             .current_dir(root)
             .stdin(stdin)
@@ -643,12 +713,16 @@ mod native {
                 ));
             }
             let template = parent.join(format!("{prefix}XXXXXXXX"));
-            let bytes = checked_output(shell_output(
+            let output = shell_output(
                 root,
                 Command::new("mktemp").arg("-d").arg(template),
                 plan.command_lines.get(step).copied(),
                 true,
-            )?)?;
+            )?;
+            if !output.status.success() {
+                command_status(child_status(&output))?;
+            }
+            let bytes = output.stdout;
             use std::os::unix::ffi::OsStringExt;
             let mut value = bytes;
             while value.last() == Some(&b'\n') {
@@ -1280,6 +1354,7 @@ mod native {
     }
     impl Transaction<Step, Failure> for Installer<'_> {
         fn apply(&mut self, step: Step) -> Result<bool> {
+            command_status(0)?;
             match step {
                 Step::Resolve => self.resolve(),
                 Step::Install => self.install(),
@@ -1840,7 +1915,13 @@ mod native {
             selected: Vec::new(),
             verified: BTreeMap::new(),
         };
+        let _traps = if plan.selection == Selection::HostReceipt {
+            Some(InstallTraps::install()?)
+        } else {
+            None
+        };
         let result = asset_identity::run_transaction(&steps(), &mut installer).map(|_| ());
+        let result = command_status(0).and(result);
         if plan.selection != Selection::HostReceipt {
             return result;
         }
