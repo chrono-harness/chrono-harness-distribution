@@ -584,10 +584,20 @@
       "owner": "host",
       "surface": "product",
       "cost": "unmeasured",
-      "edges": [],
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
       "verification": {
-        "role": "data",
-        "roots": []
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/distribution-tests/tests/asset_identity.rs",
+            "operation": "verify.distribution-asset-identity-tests"
+          }
+        ]
       }
     },
     {
@@ -711,6 +721,27 @@
     },
     {
       "path": "crates/distribution-tests/tests/asset_identity.rs",
+      "owner": "distribution-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:distribution-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/distribution-tests/tests/asset_identity.rs",
+            "operation": "verify.distribution-asset-identity-tests"
+          }
+        ]
+      }
+    },
+    {
+      "path": "crates/distribution-tests/examples/release_observation.rs",
       "owner": "distribution-tests",
       "surface": "test",
       "cost": "unmeasured",

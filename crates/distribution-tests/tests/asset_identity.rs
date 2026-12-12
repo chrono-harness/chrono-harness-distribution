@@ -1,8 +1,11 @@
 //! Boundaries for manifest member and digest admission, shared by native tests and Verus.
 #![allow(unexpected_cfgs)]
+
 #[cfg(verus_keep_ghost)]
 #[path = "../../distribution/src/asset_identity.rs"]
 mod policy;
+#[path = "../examples/release_observation.rs"]
+mod release_observation;
 #[cfg(not(verus_keep_ghost))]
 use chrono_distribution::asset_identity as policy;
 #[cfg(not(verus_keep_ghost))]
