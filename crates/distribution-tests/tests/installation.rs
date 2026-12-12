@@ -2539,3 +2539,81 @@ fn copier_work_directory_and_settings_failures_keep_the_original_receipt() {
         }
     }
 }
+
+#[test]
+fn copier_recipe_queries_and_checksum_file_use_the_registered_shell_commands() {
+    let temp = tempdir().unwrap();
+    let host = temp.path().join("host");
+    let config = host.join(".config/mise/conf.d");
+    let stage = shell_tools(temp.path());
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(host.join(".chrono-harness")).unwrap();
+    for name in ["mktemp", "mise"] {
+        symlink(fixture, stage.join(name)).unwrap();
+    }
+    // Let cleanup fail to inspect the files the failed selection has already produced.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-mise", "--host-root"])
+        .arg(&host)
+        .args(["--request", "request.json"])
+        .env("PATH", &stage)
+        .env("CHRONO_MISE_FIXTURE", temp.path())
+        .env("CHRONO_PUBLIC_SH_ENTRY", "public.sh")
+        .env_remove("CHRONO_CI_FIXED_PINS")
+        .env_remove("CHRONO_TOOL_CHANNEL")
+        .env("FIXTURE_CONFIG_ERROR", "1");
+    for (selection, data) in [("mise-overlay", false), ("receipt", true)] {
+        save(
+            &host.join("request.json"),
+            &json!({
+                "selection":selection,"bind_registered":false,"mise_settings_line":43,
+                "command_lines":{"work":33,"version":100,"checksum":101,"cleanup_work":36},
+                "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
+                "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+            }),
+        );
+        fs::write(temp.path().join("calls"), "").unwrap();
+        let result = cmd.output().unwrap();
+        let cleanup = if cfg!(target_os = "macos") {
+            "public.sh: line 36: rm: command not found\n"
+        } else {
+            "public.sh: 36: rm: not found\n"
+        };
+        assert_eq!(result.status.code(), Some(127));
+        assert_eq!(
+            result.stderr,
+            format!("config read failed\n{cleanup}").as_bytes()
+        );
+        assert!(result.stdout.is_empty());
+        let calls = fs::read_to_string(temp.path().join("calls")).unwrap();
+        let calls: Vec<Value> = calls
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls[2],
+            json!([
+                "mise",
+                [
+                    "config",
+                    "get",
+                    "--file",
+                    config.canonicalize().unwrap().join("chrono-harness.toml"),
+                    "tools.\"http:fixture\".version"
+                ]
+            ])
+        );
+        let scratch = fs::read_dir(&config)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(scratch.join("checksums")).unwrap(), b"");
+        assert_eq!(fs::read(scratch.join("mise.toml")).unwrap(), b"");
+        assert_eq!(scratch.join("versions.toml").exists(), data);
+        fs::remove_dir_all(scratch).unwrap();
+    }
+}
