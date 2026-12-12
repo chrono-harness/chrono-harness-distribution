@@ -1,0 +1,45 @@
+name: Original component installer errors on Linux arm64
+on:
+  push:
+    branches: [fixture/164-arm64-installer-order]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { component: pr, base: c70d8f8cc5fd7be53ab1936366b7a24cf4cae15d, head: bebdc8ef12205a249155d50b5a641a7f5411f620 }
+          - { component: host-release, base: b80345c4c80eb20ae584235d8a0b2f2f5b5a9bb6, head: f3104ee1d5454de52c03621821bad7e2c0e7037b }
+          - { component: cache, base: 91c72ac1e11fa1d6cfb5ec3b64c3c420d13b4bd8, head: fdc4b15894defbd08a6defa1253896e38e4ffae1 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-${{ matrix.component }}
+          ref: ${{ matrix.base }}
+          path: original
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: chrono-harness/chrono-harness-${{ matrix.component }}
+          ref: ${{ matrix.head }}
+          path: candidate
+          persist-credentials: false
+      - name: Read the first error from both installed command paths
+        run: |
+          set -euo pipefail
+          uname -sm
+          rustc +stable --edition 2021 fixture/164/arm/order.rs -o "$RUNNER_TEMP/order"
+          "$RUNNER_TEMP/order" original candidate "$RUNNER_TEMP/empty caller" observe > "$RUNNER_TEMP/order.txt"
+          git -C original diff --exit-code
+          git -C candidate diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installer-order-${{ matrix.component }}
+          path: ${{ runner.temp }}/order.txt
+          retention-days: 2
