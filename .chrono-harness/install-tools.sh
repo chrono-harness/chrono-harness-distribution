@@ -228,7 +228,7 @@ while read -r command repository default_selector; do
     printf '%s %s\n' "$command" "$expected" >> "$work/checksums"
 done <<'TOOLS'
 chrono-cache chrono-harness/chrono-harness-cache pinned
-chrono-ci chrono-harness/chrono-harness-ci v0.1.26-alpha.3
+chrono-ci chrono-harness/chrono-harness-ci v0.1.27
 chrono-diagnostics chrono-harness/chrono-harness-diagnostics pinned
 chrono-distribution chrono-harness/chrono-harness-distribution pinned
 chrono-harness chrono-harness/chrono-harness-runner v0.1.41
@@ -247,7 +247,7 @@ chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow v0.1.16
 chrono-pr chrono-harness/chrono-harness-pr v0.1.31
 chrono-test-git chrono-harness/chrono-harness-test-git pinned
 chrono-test-git-profile chrono-harness/chrono-harness-test-git pinned
-chrono-worktree chrono-harness/chrono-harness-worktree v0.1.27
+chrono-worktree chrono-harness/chrono-harness-worktree v0.1.28
 TOOLS
 # An explicit mise argument installs the requested release even when a matching prerelease is cached.
 if [ "$#" -gt 0 ]; then mise -C "$work" install "$@"; fi
