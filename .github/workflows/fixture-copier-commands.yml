@@ -1,4 +1,4 @@
-name: Registration and test-git checkout installation
+name: Cost and mixed checkout installation
 on:
   push:
     branches: [fixture/229-rendered-installers]
@@ -11,16 +11,16 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-judge-registration
-            name: judge-registration
-            head: 43ff79aa98fa785141d194478c2ffa37334225da
-            base: d9a717999660e8621a31132be8e5aba800bfbcfa
-            program: chrono-judge-registration
-          - repository: chrono-harness/chrono-harness-test-git
-            name: test-git
-            head: 7653206b2da44eeef10c9f0940b9cc796342b74f
-            base: 21f17f07b326f8d4235e0e42ea60bfec8fce097b
-            program: chrono-test-git
+          - repository: chrono-harness/chrono-harness-judge-cost
+            name: judge-cost
+            head: 402ce7b10dcadc23045a24232294b0551f2c8e02
+            base: d730bd06389abeb100c762121ed0b7488d02a329
+            program: chrono-judge-cost
+          - repository: chrono-harness/chrono-harness-judge-mixed
+            name: judge-mixed
+            head: 62fac7c0304f285466dbb9b938b8496a4e46c6ae
+            base: afb1e0769774fd6c4a4c60479afa2497c404f48c
+            program: chrono-judge-mixed
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
