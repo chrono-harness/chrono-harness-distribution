@@ -1684,6 +1684,8 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
             .args(["install-mise", "--host-root"])
             .arg(&root)
             .args(["--request", ".chrono-harness/request.json"])
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
             .env_remove("CHRONO_CI_FIXED_PINS")
             .env_remove("CHRONO_TOOL_CHANNEL")
             .envs(envs.iter().copied())
@@ -1863,6 +1865,67 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
         record("fixture", "1.2.3") + &record("profile", "2.1.0-alpha.1")
     );
     let prior = fs::read(&receipt).unwrap();
+    symlink(model, stage.path().join("gh")).unwrap();
+    for selection in ["host-receipt", "receipt"] {
+        plan["selection"] = json!(selection);
+        save(&request, &plan);
+        for (explicit, gh, expected) in [
+            ("fixture-token", "cli-token", "fixture-token"),
+            ("", "cli-token", "cli-token"),
+            ("", "", "logged-in-secret"),
+        ] {
+            let (calls, stderr) = run(
+                &[
+                    ("GITHUB_TOKEN", explicit),
+                    ("GH_TOKEN", gh),
+                    ("FIXTURE_LOGIN", "yes"),
+                    ("FIXTURE_EXPECT_TOKEN", expected),
+                ],
+                0,
+            );
+            assert_eq!(
+                calls.iter().filter(|(name, _)| name == "gh").count(),
+                usize::from(explicit.is_empty() && gh.is_empty())
+            );
+            assert!(stderr.is_empty());
+            assert!(!fs::read_to_string(&logs).unwrap().contains(expected));
+            assert_eq!(fs::read(&receipt).unwrap(), prior);
+        }
+        let (_, stderr) = run(&[("FIXTURE_LOGIN", "bad")], 1);
+        assert!(!String::from_utf8_lossy(&stderr).contains("logged-in-secret"));
+        assert!(!String::from_utf8_lossy(&stderr).contains("private-diagnostic"));
+        let (calls, stderr) = run(&[], 0);
+        assert!(stderr.is_empty());
+        assert!(calls.iter().any(|(name, _)| name == "gh"));
+    }
+    plan["selection"] = json!("host-receipt");
+    save(&request, &plan);
+    for (response, message) in [
+        (
+            "HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\n",
+            "GitHub API rate limit reached.",
+        ),
+        ("HTTP/2 401\r\n", "GitHub API access denied."),
+    ] {
+        let (calls, stderr) = run(
+            &[
+                ("FIXTURE_API_ERROR", "1"),
+                ("FIXTURE_RESPONSE", response),
+                ("FIXTURE_LOGIN", "yes"),
+                ("FIXTURE_EXPECT_TOKEN", "logged-in-secret"),
+            ],
+            22,
+        );
+        assert!(String::from_utf8_lossy(&stderr).contains(message));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(_, a)| a.iter().any(|s| s.starts_with("https://api.github.com/")))
+                .count(),
+            1
+        );
+        assert_eq!(fs::read(&receipt).unwrap(), prior);
+    }
     for (fault, expected, error) in [
         (
             "FIXTURE_API_ERROR",

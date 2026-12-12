@@ -1109,11 +1109,46 @@ mod native {
         version: String,
         expected: String,
     }
+    fn github_token() -> Result<Option<OsString>> {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let token = match ["GITHUB_TOKEN", "GH_TOKEN"]
+            .into_iter()
+            .filter_map(env::var_os)
+            .find(|s| !s.is_empty())
+        {
+            Some(token) => token,
+            None => {
+                let result = Command::new("gh")
+                    .args(["auth", "token", "--hostname", "github.com"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output();
+                let output = match result {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(e.into()),
+                    Ok(out) if out.status.code() == Some(1) => return Ok(None),
+                    Ok(out) if out.status.success() => out.stdout,
+                    Ok(_) => return fail("Unable to query gh login for github.com"),
+                };
+                let bytes = output
+                    .strip_suffix(b"\r\n")
+                    .or_else(|| output.strip_suffix(b"\n"))
+                    .unwrap_or(&output);
+                OsString::from_vec(bytes.to_vec())
+            }
+        };
+        if token.is_empty() || !token.as_bytes().iter().all(u8::is_ascii_graphic) {
+            return fail("Invalid GitHub credential");
+        }
+        Ok(Some(token))
+    }
+
     struct Installer<'a> {
         root: PathBuf,
         plan: &'a Plan,
         work: ScratchDirectory,
         downloads: Option<ScratchDirectory>,
+        token: Option<OsString>,
         machine: &'static str,
         platform: &'static str,
         other: &'static str,
@@ -1267,6 +1302,7 @@ mod native {
                 let headers = pages.join(format!("{page:020}.headers"));
                 let body = pages.join(format!("{page:020}.json"));
                 let mut curl = Command::new("curl");
+                curl.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
                 curl.current_dir(&self.root).args([
                     "--disable",
                     "--proto",
@@ -1277,7 +1313,7 @@ mod native {
                 ]);
                 // The credential is delivered on stdin just as in the original curl invocation.
                 let mut input = tempfile::tempfile()?;
-                if let Some(token) = env::var_os("GITHUB_TOKEN").filter(|v| !v.is_empty()) {
+                if let Some(token) = &self.token {
                     use std::os::unix::ffi::OsStrExt;
                     curl.args(["-H", "@-"]);
                     input.write_all(b"Authorization: Bearer ")?;
@@ -1299,6 +1335,25 @@ mod native {
                     )
                     .and_then(checked_output),
                 ) {
+                    if let Ok(response) = fs::read_to_string(&headers) {
+                        let limited = response.lines().any(|line| {
+                            line.split_once(':').is_some_and(|(name, value)| {
+                                name.eq_ignore_ascii_case("x-ratelimit-remaining")
+                                    && value.trim() == "0"
+                            })
+                        });
+                        match response
+                            .lines()
+                            .filter(|l| l.starts_with("HTTP/"))
+                            .next_back()
+                            .and_then(|l| l.split_ascii_whitespace().nth(1))
+                        {
+                            Some("429") => eprintln!("GitHub API rate limit reached."),
+                            Some("403") if limited => eprintln!("GitHub API rate limit reached."),
+                            Some("401" | "403") => eprintln!("GitHub API access denied."),
+                            _ => {}
+                        }
+                    }
                     eprintln!("Failed to read releases for {repository} (page {page}).");
                     return Err(error);
                 }
@@ -1371,6 +1426,8 @@ mod native {
                     &resolver.macos_sha256
                 };
                 self.verify_file(&executable, digest)?;
+                // Resolve once after verifying the selector, only for dynamic installs.
+                self.token = github_token()?;
                 use std::os::unix::fs::PermissionsExt;
                 if self.plan.observes_command("executable") {
                     self.file_command(
@@ -1394,13 +1451,15 @@ mod native {
             if !pages.is_dir() && self.plan.observes_command("pages") {
                 self.host_pages(&seed, &tool.repository, &pages)?;
             } else if !pages.is_dir() {
-                checked(
-                    Command::new(&seed)
-                        .current_dir(&self.root)
-                        .args(["resolve-install-v1", "--download-pages", &tool.repository])
-                        .arg(&pages),
-                    false,
-                )?;
+                let mut request = Command::new(&seed);
+                request
+                    .current_dir(&self.root)
+                    .args(["resolve-install-v1", "--download-pages", &tool.repository])
+                    .arg(&pages);
+                if let Some(token) = &self.token {
+                    request.env("GITHUB_TOKEN", token);
+                }
+                checked(&mut request, false)?;
             }
             let mut inputs = fs::read_dir(&pages)?
                 .map(|entry| entry.map(|e| e.path()))
@@ -2434,6 +2493,7 @@ mod native {
             plan: &plan,
             work,
             downloads: None,
+            token: None,
             machine,
             platform,
             other,
