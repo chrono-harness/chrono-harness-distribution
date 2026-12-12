@@ -80,6 +80,7 @@
       "RUSTUP_TOOLCHAIN",
       "SDKROOT",
       "TMPDIR",
+      "RUNNER_TEMP",
       "VERUS"
     ],
     "values": {},
