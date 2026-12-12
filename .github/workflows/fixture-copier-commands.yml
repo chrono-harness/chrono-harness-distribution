@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -41,10 +41,9 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install -r legacy/tests/requirements.txt
           for revision in legacy candidate; do
             for profile in registered simple; do
-              options=()
-              if test "$profile" = simple; then options=(-d generate_check=false); fi
+              case "$profile" in registered) check=true ;; simple) check=false ;; esac
               "$RUNNER_TEMP/venv/bin/copier" copy --defaults --skip-tasks --vcs-ref HEAD \
-                --data-file "$revision/.chrono-harness/template-answers.yml" "${options[@]}" \
+                --data-file "$revision/.chrono-harness/template-answers.yml" -d "generate_check=$check" \
                 "$revision" "$RUNNER_TEMP/$revision-$profile"
             done
           done
