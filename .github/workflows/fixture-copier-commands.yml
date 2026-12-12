@@ -14,27 +14,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 17986d9f68a1889647a2449792aa96a8dc8540e3
-          path: distribution
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
           repository: chrono-harness/chrono-harness-host-bootstrap
-          ref: d0e799bfa03a445395c3a9891a45dbe54789156f
+          ref: 815b80a894a9e8927e585a7bdd1e2920604894ef
           path: component
           persist-credentials: false
-      - name: Build the selected Distribution installer
-        working-directory: distribution
+      - name: Verify and install Distribution v0.1.15-alpha.1
+        working-directory: component
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --manifest-path crates/distribution/Cargo.toml
           case "$RUNNER_OS" in
-            Linux) platform=linux-x86_64 ;;
-            macOS) platform=macos-aarch64 ;;
+            Linux) platform=linux-x86_64
+                   expected=7f48b10ff1ca7ca46b5c1557a5b34b6ed0970050722d9f6c4805d8178a7f545c ;;
+            macOS) platform=macos-aarch64
+                   expected=b43a3ac1f5e486c7f7cd2d4887bd7bb86742424a91b39510c661f32e4c2f9e78 ;;
           esac
-          install -m 755 crates/distribution/target/debug/chrono-distribution \
-            "../component/.chrono-harness/installer/chrono-distribution-$platform"
+          asset=chrono-distribution-$platform
+          curl -fsSL --proto '=https' "https://github.com/chrono-harness/chrono-harness-distribution/releases/download/v0.1.15-alpha.1/$asset" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/$asset" | shasum -a 256 -c -
+          install -m 755 "$RUNNER_TEMP/$asset" ".chrono-harness/installer/$asset"
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca
         with:
           version: 2026.11.12
