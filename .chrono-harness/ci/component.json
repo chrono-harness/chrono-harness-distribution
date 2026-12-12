@@ -1,0 +1,50 @@
+{
+  "stage_prefix": "distribution-mise.",
+  "recipe": ".config/mise/conf.d/chrono-harness.toml",
+  "tools": [
+    "chrono-harness=CHRONO_CI_HARNESS_EXECUTABLE",
+    "chrono-worktree=CHRONO_CI_WORKTREE_EXECUTABLE",
+    "chrono-diagnostics=CHRONO_CI_DIAGNOSTICS_EXECUTABLE",
+    "chrono-ci",
+    "chrono-judge-ci=CHRONO_CI_JUDGE_CI_EXECUTABLE",
+    "chrono-judge-routes=CHRONO_CI_JUDGE_ROUTES_EXECUTABLE",
+    "chrono-judge-registration=CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE",
+    "chrono-judge-projects=CHRONO_CI_JUDGE_PROJECTS_EXECUTABLE",
+    "chrono-judge-filemap=CHRONO_CI_JUDGE_FILEMAP_EXECUTABLE",
+    "chrono-host-bootstrap=CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
+    "verus",
+    "chrono-inputs",
+    "chrono-judge-cost",
+    "chrono-judge-mixed",
+    "chrono-judge-workflow"
+  ],
+  "fixed_lines": {
+    "chrono-harness": 57,
+    "chrono-worktree": 58,
+    "chrono-diagnostics": 59,
+    "chrono-judge-ci": 60,
+    "chrono-judge-routes": 61,
+    "chrono-judge-registration": 62,
+    "chrono-judge-projects": 63,
+    "chrono-judge-filemap": 64,
+    "chrono-host-bootstrap": 65
+  },
+  "lines": {
+    "stage": 22,
+    "refresh": 27,
+    "platform": 37,
+    "platform_error": 38,
+    "download": 41,
+    "checksum": 42,
+    "chmod": 43,
+    "bin": 52,
+    "tool_loop": 53,
+    "fixed_path": 70,
+    "invalid_path": 71,
+    "install": 74,
+    "which": 75,
+    "link": 77,
+    "path": 79,
+    "done": 82
+  }
+}
