@@ -2375,3 +2375,90 @@ fn cold_start_command_locations_are_independent_of_the_receipt_format() {
         assert!(!root.path().join(".config/mise/conf.d").exists());
     }
 }
+
+#[test]
+fn registered_copier_queries_preserve_failure_order_and_existing_selection() {
+    let stage = tempdir().unwrap();
+    let host = stage.path().join("checkout");
+    let harness = host.join(".chrono-harness");
+    let tools = shell_tools(stage.path());
+    let receipt = harness.join("state/tool-selection/versions.toml");
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    fs::write(&receipt, b"previous selection").unwrap();
+    let selected = ".chrono-harness/selected file.json";
+    let selected_file = host.join(selected);
+    symlink(&host, harness.join("link")).unwrap();
+    fs::write(harness.join("config.json"), b"{}").unwrap();
+    let entry = ".chrono-harness/install-tools.sh";
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    let log = stage.path().join("calls");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-mise", "--host-root"])
+        .arg(&host)
+        .args(["--request", ".chrono-harness/request.json"])
+        .env_remove("CHRONO_TOOL_CHANNEL")
+        .env("PATH", &tools)
+        .env("CHRONO_MISE_FIXTURE", stage.path())
+        .env("CHRONO_PUBLIC_SH_ENTRY", entry);
+    for (format, linux, macos, programs) in
+        [("mise-overlay", 11, 18, 26), ("receipt", 105, 112, 120)]
+    {
+        save(
+            &harness.join("request.json"),
+            &json!({
+                "selection":format, "bind_registered":true,
+                "registry_commands":{"selector_linux":linux,"selector_macos":macos,"programs":programs},
+                "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
+                "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+            }),
+        );
+        let missing = cmd.output().unwrap();
+        let diagnostic = if cfg!(target_os = "macos") {
+            format!("{entry}: line {macos}: jq: command not found\n")
+        } else {
+            format!("{entry}: {linux}: jq: not found\n")
+        };
+        assert_eq!(missing.status.code(), Some(127));
+        assert_eq!(missing.stderr, diagnostic.as_bytes());
+        assert!(missing.stdout.is_empty());
+        symlink(fixture, tools.join("jq")).unwrap();
+        for (path, calls, status, stderr) in [
+            (None, 1, 5, "fixture selector rejected config\n"),
+            (
+                Some("../elsewhere"),
+                1,
+                1,
+                "Invalid host config path: ../elsewhere\n",
+            ),
+            (
+                Some(".chrono-harness/link/absent"),
+                1,
+                1,
+                "Symbolic link in host config path: .chrono-harness/link\n",
+            ),
+            (
+                Some(".chrono-harness/absent"),
+                1,
+                1,
+                "Expected a regular host config: .chrono-harness/absent\n",
+            ),
+            (Some(selected), 2, 4, ""),
+            (Some(selected), 2, 23, "fixture could not read programs\n"),
+        ] {
+            cmd.env_remove("FIXTURE_REGISTRY_PATH");
+            if let Some(path) = path {
+                cmd.env("FIXTURE_REGISTRY_PATH", path);
+            }
+            fs::write(&selected_file, if status == 23 { "invalid" } else { "" }).unwrap();
+            fs::write(&log, b"").unwrap();
+            let result = cmd.output().unwrap();
+            assert_eq!(result.status.code(), Some(status), "{result:?}");
+            assert_eq!(result.stderr, stderr.as_bytes());
+            assert!(result.stdout.is_empty());
+            assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), calls);
+            assert_eq!(fs::read(&receipt).unwrap(), b"previous selection");
+            assert!(!harness.join("bin").exists());
+        }
+        fs::remove_file(tools.join("jq")).unwrap();
+    }
+}

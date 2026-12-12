@@ -131,6 +131,16 @@ pub fn observe_initial_command(host_receipt: bool, declared_site: bool) -> (obse
     host_receipt || declared_site
 }
 
+/// Preserve the shell's path component rule before reading a selected registry.
+pub fn registry_segment(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (bytes.len() > 0
+        && !(bytes.len() == 1 && bytes[0] == 46)
+        && !(bytes.len() == 2 && bytes[0] == 46 && bytes[1] == 46)),
+{
+    !bytes.is_empty() && !(bytes.len() == 1 && bytes[0] == 46)
+        && !(bytes.len() == 2 && bytes[0] == 46 && bytes[1] == 46)
+}
+
 /// A trapped signal overrides the subprocess status with the installer's exit code.
 pub fn interrupted_status(interrupted: bool, status: u8) -> (code: u8)
     ensures code == if interrupted { 1u8 } else { status },
@@ -227,6 +237,7 @@ mod native {
         // The macOS shell reports failures in a sourced function at its definition.
         // The Linux shell reports the same failure at the public entry.
         channel_definition: Option<PathBuf>,
+        registry_commands: Option<RegistryCommands>,
         mise_settings_line: Option<u64>,
         registry_line: Option<u64>,
         #[serde(default)]
@@ -236,6 +247,14 @@ mod native {
         bind_registered: bool,
         resolver: Resolver,
     }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RegistryCommands {
+        selector_linux: u64,
+        selector_macos: u64,
+        programs: u64,
+    }
+
     impl Plan {
         fn observes_command(&self, name: &str) -> bool {
             super::observe_initial_command(
@@ -480,17 +499,8 @@ mod native {
         Ok(names)
     }
 
-    fn programs(root: &Path, platform: &str) -> Result<Vec<String>> {
-        let registry = ".chrono-harness/config.json";
-        let config_path = root.join(registry);
-        if fs::symlink_metadata(root.join(".chrono-harness"))?
-            .file_type()
-            .is_symlink()
-            || !fs::symlink_metadata(&config_path).is_ok_and(|m| m.is_file())
-        {
-            return fail(format!("Expected a regular host config: {registry}"));
-        }
-        let source = fs::read_to_string(&config_path)?;
+    fn native_registry(root: &Path, registry: &str, platform: &str) -> Result<(String, String)> {
+        let source = fs::read_to_string(root.join(registry))?;
         let selector: serde_json::Value =
             serde_json::from_str(&source).map_err(|e| e.to_string())?;
         let selected = match selector["schema"].as_str() {
@@ -509,10 +519,65 @@ mod native {
             }
             _ => registry,
         };
-        if selected.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        Ok((selected.to_owned(), source))
+    }
+
+    fn registry_output(root: &Path, args: &[&str], line: u64) -> Result<String> {
+        let out = checked_output(shell_output(
+            root,
+            Command::new("jq").args(args),
+            Some(line),
+            true,
+        )?)?;
+        let text = String::from_utf8(out).map_err(|error| error.to_string())?;
+        Ok(text.trim_end_matches('\n').to_owned())
+    }
+
+    fn programs(
+        root: &Path,
+        platform: &str,
+        commands: Option<&RegistryCommands>,
+    ) -> Result<Vec<String>> {
+        let registry = ".chrono-harness/config.json";
+        let config_path = root.join(registry);
+        if fs::symlink_metadata(root.join(".chrono-harness"))?
+            .file_type()
+            .is_symlink()
+            || !fs::symlink_metadata(&config_path).is_ok_and(|m| m.is_file())
+        {
+            return fail(format!("Expected a regular host config: {registry}"));
+        }
+        let (selected, original) = if let Some(sites) = commands {
+            let query = r#"
+    if .schema == "chrono-git-configs/v1" then
+        .platforms[$platform] |
+        if type == "string" and length > 0 and (explode | all(. >= 32 and . != 127))
+        then . else error("Missing or invalid host config for " + $platform) end
+    elif (.schema | type == "string" and startswith("chrono-git-configs/")) then
+        error("Unsupported host config selector: " + .schema)
+    else ".chrono-harness/config.json" end"#;
+            let line = if cfg!(target_os = "macos") {
+                sites.selector_macos
+            } else {
+                sites.selector_linux
+            };
+            let selected = registry_output(
+                root,
+                &["-er", "--arg", "platform", platform, query, registry],
+                line,
+            )?;
+            (selected, None)
+        } else {
+            let (selected, source) = native_registry(root, registry, platform)?;
+            (selected, Some(source))
+        };
+        if selected
+            .split('/')
+            .any(|segment| !super::registry_segment(segment.as_bytes()))
+        {
             return fail(format!("Invalid host config path: {selected}"));
         }
-        let mut relative = Path::new(selected);
+        let mut relative = Path::new(&selected);
         while !relative.as_os_str().is_empty() {
             if root
                 .join(relative)
@@ -526,15 +591,34 @@ mod native {
             }
             relative = relative.parent().unwrap_or_else(|| Path::new(""));
         }
-        if !root.join(selected).is_file() {
+        if !root.join(&selected).is_file() {
             return fail(format!("Expected a regular host config: {selected}"));
         }
-        let contents = if selected == registry {
-            source
-        } else {
-            fs::read_to_string(root.join(selected))?
+        let relative = format!("./{selected}");
+        if let Some(sites) = commands {
+            let output = registry_output(
+                root,
+                &[
+                    "-er",
+                    r#".tools[].program | select(startswith(".chrono-harness/bin/"))"#,
+                    &relative,
+                ],
+                sites.programs,
+            )?;
+            return Ok(output
+                .split('\n')
+                .map(|path| {
+                    path.strip_prefix(".chrono-harness/bin/")
+                        .unwrap_or(path)
+                        .to_owned()
+                })
+                .collect());
+        }
+        let contents = match original {
+            Some(contents) if selected == registry => contents,
+            _ => fs::read_to_string(root.join(&selected))?,
         };
-        registered_programs(&contents, &format!("./{selected}"))
+        registered_programs(&contents, &relative)
     }
 
     fn checked(command: &mut Command, capture: bool) -> Result<Vec<u8>> {
@@ -1900,7 +1984,7 @@ mod native {
             plan.selection == Selection::HostReceipt,
             false,
         ) {
-            programs(&root, machine)?
+            programs(&root, machine, plan.registry_commands.as_ref())?
         } else {
             Vec::new()
         };
