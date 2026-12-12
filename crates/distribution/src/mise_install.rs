@@ -123,6 +123,14 @@ pub fn install_platform(system: &str, machine: &str) -> (platform: ActionPlatfor
     else { ActionPlatform::Unsupported }
 }
 
+/// A shell host can retain its command observations independently of where the
+/// resulting selection is published.
+pub fn observe_initial_command(host_receipt: bool, declared_site: bool) -> (observe: bool)
+    ensures observe == (host_receipt || declared_site),
+{
+    host_receipt || declared_site
+}
+
 /// A trapped signal overrides the subprocess status with the installer's exit code.
 pub fn interrupted_status(interrupted: bool, status: u8) -> (code: u8)
     ensures code == if interrupted { 1u8 } else { status },
@@ -216,6 +224,9 @@ mod native {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Plan {
+        // The macOS shell reports failures in a sourced function at its definition.
+        // The Linux shell reports the same failure at the public entry.
+        channel_definition: Option<PathBuf>,
         mise_settings_line: Option<u64>,
         registry_line: Option<u64>,
         #[serde(default)]
@@ -224,6 +235,14 @@ mod native {
         selection: Selection,
         bind_registered: bool,
         resolver: Resolver,
+    }
+    impl Plan {
+        fn observes_command(&self, name: &str) -> bool {
+            super::observe_initial_command(
+                self.selection == Selection::HostReceipt,
+                self.command_lines.contains_key(name),
+            )
+        }
     }
     #[derive(Clone, Copy, PartialEq, Deserialize)]
     #[serde(rename_all = "kebab-case")]
@@ -258,7 +277,7 @@ mod native {
         {
             return fail("Invalid CHRONO_TOOL_CHANNEL.");
         }
-        if plan.selection == Selection::HostReceipt {
+        if plan.observes_command("channel") {
             use std::io::Seek;
             let mut input = tempfile::tempfile()?;
             writeln!(input, "{value}")?;
@@ -272,6 +291,7 @@ mod native {
                 root,
                 &mut grep,
                 plan.command_lines.get("channel").copied(),
+                plan.channel_definition.as_deref(),
                 false,
                 input.into(),
             ))
@@ -624,13 +644,14 @@ mod native {
         source_line: Option<u64>,
         capture: bool,
     ) -> Result<std::process::Output> {
-        shell_input(root, command, source_line, capture, Stdio::inherit())
+        shell_input(root, command, source_line, None, capture, Stdio::inherit())
     }
 
     fn shell_input(
         root: &Path,
         command: &mut Command,
         source_line: Option<u64>,
+        definition: Option<&Path>,
         capture: bool,
         stdin: Stdio,
     ) -> Result<std::process::Output> {
@@ -674,7 +695,12 @@ mod native {
                 if let (Some(entry), Some(line)) =
                     (env::var_os("CHRONO_PUBLIC_SH_ENTRY"), source_line)
                 {
-                    let entry = Path::new(&entry).display();
+                    let entry = if macos {
+                        definition.unwrap_or_else(|| Path::new(&entry))
+                    } else {
+                        Path::new(&entry)
+                    }
+                    .display();
                     message = if macos {
                         format!("{entry}: line {line}: {message}")
                     } else {
@@ -843,6 +869,7 @@ mod native {
                 &self.root,
                 &mut command,
                 self.plan.command_lines.get(step).copied(),
+                None,
                 true,
                 fs::File::open(path)?.into(),
             )?)?;
@@ -910,6 +937,7 @@ mod native {
                         &self.root,
                         &mut curl,
                         self.plan.command_lines.get("fetch_page").copied(),
+                        None,
                         false,
                         input.into(),
                     )
@@ -1839,7 +1867,7 @@ mod native {
         if let Some(value) = &channel {
             validate_channel(value, &root, &plan)?;
         }
-        let selected = if plan.selection == Selection::HostReceipt {
+        let selected = if plan.observes_command("platform") {
             let observe = |option| {
                 report_error(shell_output(
                     &root,
