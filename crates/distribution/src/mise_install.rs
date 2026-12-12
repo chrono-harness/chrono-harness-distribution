@@ -131,6 +131,13 @@ pub fn observe_initial_command(host_receipt: bool, declared_site: bool) -> (obse
     host_receipt || declared_site
 }
 
+/// An overlay or generated receipt records executable paths only for its binding loop.
+pub fn record_selected_path(host_receipt: bool, registered: bool, declared: bool) -> (write: bool)
+    ensures write == (host_receipt || (registered && declared)),
+{
+    host_receipt || (registered && declared)
+}
+
 /// Preserve the shell's path component rule before reading a selected registry.
 pub fn registry_segment(bytes: &[u8]) -> (ok: bool)
     ensures ok == (bytes.len() > 0
@@ -1392,7 +1399,11 @@ mod native {
                         .strip_prefix("sha256:")
                         .unwrap_or(&tool.expected),
                 )?;
-                if self.plan.observes_command("verified_path") {
+                if super::record_selected_path(
+                    self.plan.selection == Selection::HostReceipt,
+                    self.plan.bind_registered,
+                    self.plan.command_lines.contains_key("verified_path"),
+                ) {
                     fs::write(
                         self.work.path().join(format!("{}.path", tool.name)),
                         path.as_os_str().as_encoded_bytes(),
