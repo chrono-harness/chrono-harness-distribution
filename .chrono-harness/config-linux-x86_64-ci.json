@@ -4,8 +4,8 @@
   "enforcement": "enabled",
   "runner": {
     "path": ".chrono-harness/bin/chrono-harness",
-    "version": "0.1.34",
-    "sha256": "df1d659cb2a9381979a7221634855b6511dd95909e491ee2912f0211d0d61728"
+    "version": "0.1.41",
+    "sha256": "e891decbb0cd46db8ff9e8fe8aee158ff811ca3037ec2e15dc0f71c1add7102e"
   },
   "registries": {
     "judges": ".chrono-harness/judges-linux-x86_64.json",
@@ -88,7 +88,7 @@
         "id": "chrono-judge-registration",
         "location": ".chrono-harness/bin/chrono-judge-registration",
         "presence": "present",
-        "sha256": "8e920ee83816d463df114be6fa8d772a90547935d9ba7475335dbdb979f02fab"
+        "sha256": "09f5c99a7ab0bf5d9e9e3c8e4c774ff16959a72cbf7090ed5a7d6375a4d6145e"
       },
       {
         "id": "chrono-judge-filemap",
@@ -100,7 +100,7 @@
         "id": "chrono-judge-projects",
         "location": ".chrono-harness/bin/chrono-judge-projects",
         "presence": "present",
-        "sha256": "fa233bef640332c2e87a346e04fb7e213b91eb3e9cad2b17a87cae28a1b3611c"
+        "sha256": "fef2c7fab52bb9cb4de86428f1f034af6a1d16ae203709e0be500bb0a833dfa2"
       },
       {
         "id": "chrono-judge-routes",
@@ -130,7 +130,7 @@
         "id": "chrono-harness",
         "location": ".chrono-harness/bin/chrono-harness",
         "presence": "present",
-        "sha256": "df1d659cb2a9381979a7221634855b6511dd95909e491ee2912f0211d0d61728"
+        "sha256": "e891decbb0cd46db8ff9e8fe8aee158ff811ca3037ec2e15dc0f71c1add7102e"
       },
       {
         "id": "git-executable",
@@ -1042,7 +1042,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-registration 0.1.29"
+      "expected_version": "chrono-judge-registration 0.1.43"
     },
     {
       "id": "chrono-judge-filemap",
@@ -1060,7 +1060,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-projects 0.1.19"
+      "expected_version": "chrono-judge-projects 0.1.25"
     },
     {
       "id": "chrono-judge-routes",
@@ -1105,7 +1105,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-harness 0.1.34"
+      "expected_version": "chrono-harness 0.1.41"
     },
     {
       "id": "git",

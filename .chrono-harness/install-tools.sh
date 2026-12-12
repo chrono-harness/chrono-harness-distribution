@@ -231,7 +231,7 @@ chrono-cache chrono-harness/chrono-harness-cache pinned
 chrono-ci chrono-harness/chrono-harness-ci v0.1.19
 chrono-diagnostics chrono-harness/chrono-harness-diagnostics pinned
 chrono-distribution chrono-harness/chrono-harness-distribution pinned
-chrono-harness chrono-harness/chrono-harness-runner v0.1.34
+chrono-harness chrono-harness/chrono-harness-runner v0.1.41
 chrono-host-bootstrap chrono-harness/chrono-harness-host-bootstrap pinned
 chrono-host-release chrono-harness/chrono-harness-host-release pinned
 chrono-inputs chrono-harness/chrono-harness-inputs v0.1.11
@@ -240,8 +240,8 @@ chrono-judge-ci chrono-harness/chrono-harness-judge-ci v0.1.24
 chrono-judge-cost chrono-harness/chrono-harness-judge-cost v0.1.8
 chrono-judge-filemap chrono-harness/chrono-harness-judge-filemap v0.1.18
 chrono-judge-mixed chrono-harness/chrono-harness-judge-mixed v0.1.11
-chrono-judge-projects chrono-harness/chrono-harness-judge-projects v0.1.19
-chrono-judge-registration chrono-harness/chrono-harness-judge-registration v0.1.29
+chrono-judge-projects chrono-harness/chrono-harness-judge-projects v0.1.25
+chrono-judge-registration chrono-harness/chrono-harness-judge-registration v0.1.43
 chrono-judge-routes chrono-harness/chrono-harness-judge-routes v0.1.14
 chrono-judge-workflow chrono-harness/chrono-harness-judge-workflow v0.1.14
 chrono-pr chrono-harness/chrono-harness-pr v0.1.27
