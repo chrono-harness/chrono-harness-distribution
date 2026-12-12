@@ -32,6 +32,8 @@
 
 Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。默认从宿主读取 PATH。随启动器分发请求时，使用 `--host-root ROOT --request-root DIR --request PATH` 从 DIR 读取请求。PATH 必须是所选目录内的相对成员。安装配置与收据始终位于 ROOT 中。请求列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。
 
+使用版本收据时，默认的精确标签可以直接使用宿主的 `chrono-harness.toml`。要求命令名、版本、仓库及两个平台的 GitHub 下载地址相符，且均有完整的 SHA-256。安装后仍验证实际文件，验证成功后才更新原收据。缺少匹配配方时继续查询发行信息。显式指定 `CHRONO_TOOL_CHANNEL`、动态频道和发布 mise 覆盖文件时保持原有选版方式。
+
 宿主可在 request 的 `command_lines.channel` 和 `command_lines.platform` 登记原 sh 命令的行号。声明前者时，安装器用宿主 grep 核对精确标签；声明后者时，安装器从 uname 读取实际平台。缺失命令的诊断使用启动器传入的 `CHRONO_PUBLIC_SH_ENTRY`。原通道函数来自 sourced 文件的宿主可用 `channel_definition` 登记该路径，供 macOS sh 风格的诊断使用。
 
 入口仓的安装请求选择 `"selection": "host-receipt"` 和 `"bind_registered": true`。此模式使用请求中固定的选版器及其两平台摘要，按 `--page-state` 读取 GitHub 的分页响应，再用 `--fresh-mise-tool` 生成配方。宿主的 `mise config get` 提供实际版本与校验和。安装和校验完成后先发布 `versions.toml`，再创建 `.chrono-harness/bin`、读取 `.chrono-harness/config.json` 的 `tools`，按登记顺序绑定程序。安装失败会保留原收据，登记失败可从已发布的新收据继续排查。启动脚本通过 `CHRONO_PUBLIC_SH_ENTRY=$0` 提供本次调用路径，`mise_settings_line` 和 `registry_line` 分别记录原脚本查询 mise 设置、读取单份登记的行号。宿主还可在 `command_lines` 中登记平台检查、临时目录、收据发布、程序绑定和退出清理的原命令行号。Rust 在同一阶段运行宿主命令，并将启动路径和登记行号用于找不到命令或缺少执行权限的诊断。

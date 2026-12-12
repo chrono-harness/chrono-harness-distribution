@@ -172,6 +172,22 @@ pub fn recipe(disabled: bool, pinned: bool, fixed: bool, overridden: bool) -> (r
     else if fixed && !overridden { Recipe::FixedCi } else { Recipe::Resolve }
 }
 
+/// Explicit channel requests still consult upstream, including an explicit tag.
+pub fn may_reuse_exact(overridden: bool, overlay: bool, exact: bool) -> (ok: bool)
+    ensures ok == (!overridden && !overlay && exact),
+{ !overridden && !overlay && exact }
+
+pub fn exact_tool(name: &str, bin: &str, selected: &str, version: &str) -> (ok: bool)
+    ensures ok == (name@ == bin@ && selected@ == version@),
+{ name == bin && selected == version }
+
+pub fn same_release_asset(url: &str, expected: &str, digest: &[u8]) -> (ok: bool)
+    ensures ok == (url@ == expected@ && digest.len() == 64
+        && forall |i:int| 0 <= i < digest.len() ==> component_hex_digit(#[trigger] digest[i])),
+{
+    url == expected && component_hex(digest, 64)
+}
+
 /// Choose the only point at which the host's registered programs are read.
 pub fn read_registry(enabled: bool, after_publish: bool, published: bool) -> (read: bool)
     ensures read == (enabled && after_publish == published),
@@ -492,7 +508,17 @@ mod native {
             }
             return fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.");
         }
-        let named = value.strip_prefix('v').unwrap_or("");
+        if exact_tag(value) {
+            Ok(())
+        } else {
+            fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.")
+        }
+    }
+
+    fn exact_tag(value: &str) -> bool {
+        let Some(named) = value.strip_prefix('v') else {
+            return false;
+        };
         let (version, suffix) = named
             .split_once('-')
             .map_or((named, None), |(v, s)| (v, Some(s)));
@@ -505,11 +531,45 @@ mod native {
             s.split('.')
                 .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
         });
-        if valid_version && valid_suffix {
-            Ok(())
-        } else {
-            fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.")
+        valid_version && valid_suffix
+    }
+
+    fn local_recipe(settings: &toml::Value, key: &str, tool: &Tool) -> bool {
+        let Some(entry) = settings.get("tools").and_then(|t| t.get(key)) else {
+            return false;
+        };
+        let field = |name: &str| entry.get(name).and_then(toml::Value::as_str);
+        let (Some(version), Some(bin), Some(selected)) = (
+            field("version"),
+            field("bin"),
+            tool.selector.strip_prefix('v'),
+        ) else {
+            return false;
+        };
+        if !super::exact_tool(&tool.command, bin, selected, version) {
+            return false;
         }
+        let asset = |platform: &str, machine: &str| {
+            let Some(row) = entry.get("platforms").and_then(|p| p.get(platform)) else {
+                return false;
+            };
+            let Some(url) = row.get("url").and_then(toml::Value::as_str) else {
+                return false;
+            };
+            let Some(digest) = row
+                .get("checksum")
+                .and_then(toml::Value::as_str)
+                .and_then(|s| s.strip_prefix("sha256:"))
+            else {
+                return false;
+            };
+            let expected = format!(
+                "https://github.com/{}/releases/download/{}/{}-{machine}",
+                tool.repository, tool.selector, tool.command
+            );
+            super::same_release_asset(url, &expected, digest.as_bytes())
+        };
+        asset("linux-x64", "linux-x86_64") && asset("macos-arm64", "macos-aarch64")
     }
 
     fn validate_path(path: &Path, want_directory: bool) -> Result<()> {
@@ -1439,6 +1499,7 @@ mod native {
             validate_target(&self.root, self.plan.selection)?;
             self.environment_exported = self.plan.command_lines.contains_key("version");
             let pins = self.config_dir.join("chrono-harness.toml");
+            let local = std::cell::OnceCell::new();
             let shell_files = self.plan.command_lines.contains_key("version");
             let mut checksums = if shell_files {
                 Some(fs::File::create(self.work.path().join("checksums"))?)
@@ -1482,8 +1543,24 @@ mod native {
                     Recipe::Pinned => &pins,
                     Recipe::FixedCi => &self.manifest,
                     Recipe::Resolve => {
-                        self.dynamic(tool, &selector)?;
-                        &self.manifest
+                        if super::may_reuse_exact(
+                            self.channel.is_some(),
+                            self.plan.selection == Selection::MiseOverlay,
+                            exact_tag(&selector),
+                        ) && local
+                            .get_or_init(|| {
+                                fs::read_to_string(&pins)
+                                    .ok()
+                                    .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+                            })
+                            .as_ref()
+                            .is_some_and(|settings| local_recipe(settings, &key, tool))
+                        {
+                            &pins
+                        } else {
+                            self.dynamic(tool, &selector)?;
+                            &self.manifest
+                        }
                     }
                 };
                 let receipt = self.plan.selection != Selection::MiseOverlay && selector != "pinned";

@@ -1762,6 +1762,59 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
             record("fixture", version) + &record("profile", version)
         );
     }
+    let pins = config.join("chrono-harness.toml");
+    let exact = |version: &str| {
+        let digest = hex::encode(Sha256::digest(b"fixture"));
+        let base =
+            format!("https://github.com/example/project/releases/download/v{version}/fixture");
+        format!(
+            "[tools.\"http:fixture\"]\nversion=\"{version}\"\nbin=\"fixture\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{url=\"{base}-linux-x86_64\",checksum=\"sha256:{digest}\"}}\nmacos-arm64={{url=\"{base}-macos-aarch64\",checksum=\"sha256:{digest}\"}}\n"
+        )
+    };
+    let manifest = exact("1.2.3");
+    fs::write(&pins, &manifest).unwrap();
+    let ci = [("CHRONO_CI_FIXED_PINS", fixed.to_str().unwrap())];
+    let (calls, _) = run(&ci, 0);
+    assert!(
+        calls
+            .iter()
+            .all(|(name, _)| name != "curl" && name != "chrono-host-release"),
+        "{calls:?}"
+    );
+    let published = record("fixture", "1.2.3") + &record("profile", "8.3.1");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), published);
+    for invalid in [
+        exact("1.2.4"),
+        manifest.replace("bin=\"fixture\"", "bin=\"other\""),
+        manifest.replace("example/project", "example/other"),
+        manifest.replace("fixture-linux-x86_64", "other-linux-x86_64"),
+        manifest.replace("macos-aarch64", "linux-x86_64"),
+        manifest.replacen("sha256:", "sha256:bad", 1),
+    ] {
+        fs::write(&pins, invalid).unwrap();
+        let (calls, _) = run(&[ci[0], ("FIXTURE_API_ERROR", "1")], 22);
+        assert!(calls.iter().any(|(name, _)| name == "curl"));
+        assert_eq!(fs::read_to_string(&receipt).unwrap(), published);
+    }
+    fs::write(&pins, &manifest).unwrap();
+    run(
+        &[
+            ci[0],
+            ("CHRONO_TOOL_CHANNEL", "v1.2.3"),
+            ("FIXTURE_API_ERROR", "1"),
+        ],
+        22,
+    );
+    fs::write(stage.path().join("fixture"), b"changed").unwrap();
+    let (calls, _) = run(&ci, 1);
+    assert!(
+        calls
+            .iter()
+            .all(|(name, _)| name != "curl" && name != "chrono-host-release")
+    );
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), published);
+    fs::write(stage.path().join("fixture"), b"fixture").unwrap();
+    fs::remove_file(&pins).unwrap();
     let previous = fs::read(&receipt).unwrap();
     for (channel, status) in [("v9.9.9", 2), ("all", 1), ("", 1), ("v1.2.3\nbad", 1)] {
         let (calls, _) = run(&[("CHRONO_TOOL_CHANNEL", channel)], status);
