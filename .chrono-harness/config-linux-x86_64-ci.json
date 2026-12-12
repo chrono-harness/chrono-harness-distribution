@@ -113,13 +113,13 @@
         "id": "chrono-judge-cost",
         "location": ".chrono-harness/bin/chrono-judge-cost",
         "presence": "present",
-        "sha256": "340e7693cd67673e3574f76471a891c0630418bd6faa9b1d0f22301ade504be4"
+        "sha256": "3f2d50697407e9ae462bab23810c3b585e6eab702f055e2ce2b0b96e6a53438e"
       },
       {
         "id": "chrono-judge-mixed",
         "location": ".chrono-harness/bin/chrono-judge-mixed",
         "presence": "present",
-        "sha256": "024f2a9256f9254da94972457d8004bb0fe140eb5276e1eaf8b3323ab872795f"
+        "sha256": "ef1381bff8f8f800c4458999e9f351dcfa1c5bde2ed921172d3e43413d36494b"
       },
       {
         "id": "chrono-judge-workflow",
@@ -155,7 +155,7 @@
         "id": "chrono-diagnostics",
         "location": ".chrono-harness/bin/chrono-diagnostics",
         "presence": "present",
-        "sha256": "6cc54c1d1f0db1b979d17aaa4d0244f882cbe29683fd5c30f3eb52f1d9d65a9a"
+        "sha256": "ea85af8c761de0424eb2fe186ddaca28ec77615849eae37bb56cab4c9d7835ed"
       },
       {
         "id": "chrono-ci",
@@ -1080,7 +1080,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-cost 0.1.8"
+      "expected_version": "chrono-judge-cost 0.1.9"
     },
     {
       "id": "chrono-judge-mixed",
@@ -1089,7 +1089,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-mixed 0.1.11"
+      "expected_version": "chrono-judge-mixed 0.1.12"
     },
     {
       "id": "chrono-judge-workflow",
@@ -1143,7 +1143,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-diagnostics 0.1.8"
+      "expected_version": "chrono-diagnostics 0.1.9"
     },
     {
       "id": "chrono-ci",
