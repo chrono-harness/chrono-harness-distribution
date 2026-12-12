@@ -27,8 +27,9 @@ use policy::cli;
 mod cli;
 
 verus! {
-fn deployed_native_check() -> &'static str {
-    include_str!("../../../check.sh")
+fn deployed_native_check() -> (&'static str, &'static str) {
+    (include_str!("../../../check.sh"),
+     include_str!("../../../.chrono-harness/ci/native-check.json"))
 }
 
 fn deployed_ci_installer() -> (&'static str, &'static str) {
@@ -950,12 +951,20 @@ fn failed_install_restore_is_reported_without_skipping_the_older_backup() {
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn native_check_passes_cargo_library_to_the_compiler_source_check() {
-    let script = deployed_native_check();
-    let selector = r#"chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl""#;
-    let source_check = r#"chrono-host-bootstrap check-compiler-sources native "$stem""#;
-    let select_at = script.find(selector).expect("registered Cargo selector");
-    let check_at = script.find(source_check).expect("registered source check");
-    assert!(select_at < check_at);
+    let (entry, declaration) = deployed_native_check();
+    assert!(entry.contains("component-check-v1"));
+    let request: serde_json::Value = serde_json::from_str(declaration).unwrap();
+    assert_eq!(request["product"], "crates/distribution/Cargo.toml");
+    let sources: Vec<_> = request["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| source.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        sources,
+        ["src/asset_identity.rs", "src/lib.rs", "src/staging.rs",]
+    );
 }
 
 #[cfg(test)]
