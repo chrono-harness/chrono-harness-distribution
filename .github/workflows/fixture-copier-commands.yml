@@ -1,7 +1,7 @@
-name: Cost and mixed checkout installation
+name: PR, Host Release and Cache checkout installation
 on:
   push:
-    branches: [fixture/229-rendered-installers]
+    branches: [fixture/164-pr-host-release-cache-install]
 permissions:
   contents: read
 jobs:
@@ -11,16 +11,21 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-judge-cost
-            name: judge-cost
-            head: 402ce7b10dcadc23045a24232294b0551f2c8e02
-            base: d730bd06389abeb100c762121ed0b7488d02a329
-            program: chrono-judge-cost
-          - repository: chrono-harness/chrono-harness-judge-mixed
-            name: judge-mixed
-            head: 62fac7c0304f285466dbb9b938b8496a4e46c6ae
-            base: afb1e0769774fd6c4a4c60479afa2497c404f48c
-            program: chrono-judge-mixed
+          - repository: chrono-harness/chrono-harness-pr
+            name: pr
+            head: 68a75ba8b50dceca3ba12c272cb3bd3f6a7906a8
+            base: c70d8f8cc5fd7be53ab1936366b7a24cf4cae15d
+            program: chrono-pr
+          - repository: chrono-harness/chrono-harness-host-release
+            name: host-release
+            head: fa04ff1dea0a33936d2c831febbff317ef72f401
+            base: b80345c4c80eb20ae584235d8a0b2f2f5b5a9bb6
+            program: chrono-host-release
+          - repository: chrono-harness/chrono-harness-cache
+            name: cache
+            head: 2c95d7748486669f56fe995a8307c04bd8a39787
+            base: 91c72ac1e11fa1d6cfb5ec3b64c3c420d13b4bd8
+            program: chrono-cache
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
