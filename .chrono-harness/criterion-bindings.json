@@ -1,0 +1,51 @@
+[
+  {"requirement":"distribution/verified-tool-install","criterion":"07318168331328de29988539d4551f423890354a","kind":"source","path":"crates/distribution/src/lib.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"07318168331328de29988539d4551f423890354a","kind":"proof","path":"crates/distribution/src/asset_identity.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"07318168331328de29988539d4551f423890354a","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"07318168331328de29988539d4551f423890354a","kind":"test","path":"crates/distribution-tests/tests/asset_identity.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"07318168331328de29988539d4551f423890354a","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"07318168331328de29988539d4551f423890354a","kind":"rule","rule":"method.entry","repository":"chrono-harness/chrono-harness-instructions","sha256":"7b74ad7c2de4229ed2a1b2c743acf5c34f508b4a462159d0bac4889ba0c1f233"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"bf14996605dbdba8b8bbb569746762264f72c3de","kind":"source","path":"crates/distribution/src/lib.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"bf14996605dbdba8b8bbb569746762264f72c3de","kind":"proof","path":"crates/distribution/src/asset_identity.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"bf14996605dbdba8b8bbb569746762264f72c3de","kind":"test","path":"crates/distribution-tests/tests/asset_identity.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"bf14996605dbdba8b8bbb569746762264f72c3de","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"bf14996605dbdba8b8bbb569746762264f72c3de","kind":"host","path":".github/workflows/release.yml","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"bf14996605dbdba8b8bbb569746762264f72c3de","kind":"rule","rule":"delta.candidate-judge","repository":"chrono-harness/chrono-harness-instructions","sha256":"fa922701c8fe3ba3b416528be8cdf084e31304cefeaaecc1ee8208c4c9de0e7f"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"7bfb2ff97516630606e122d2bd94207c7a65325c","kind":"source","path":"crates/distribution/src/lib.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"7bfb2ff97516630606e122d2bd94207c7a65325c","kind":"proof","path":"crates/distribution/src/asset_identity.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"7bfb2ff97516630606e122d2bd94207c7a65325c","kind":"test","path":"crates/distribution-tests/tests/asset_identity.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"7bfb2ff97516630606e122d2bd94207c7a65325c","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"7bfb2ff97516630606e122d2bd94207c7a65325c","kind":"rule","rule":"recovery.bounded","repository":"chrono-harness/chrono-harness-instructions","sha256":"f80b714723a2d9234450ab66eddbaa9bd2cc173a2be8f20b1e68d497f0a055f1"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"source","path":"crates/distribution/src/mise_install.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"source","path":"crates/distribution/src/lib.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"proof","path":"crates/distribution/src/asset_identity.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"test","path":"crates/distribution-tests/tests/asset_identity.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"host","path":".chrono-harness/installer/request.json","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"49f83404f534ec3bca7a016c5c3d37a2f311ba2a","kind":"rule","rule":"evidence.program-state","repository":"chrono-harness/chrono-harness-instructions","sha256":"294cb612315bae0ec03e82773272d5e299999e40beaf6b91ebbe8ce377ad46dc"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"4c98988f956ba87d7341d2d1db414fbd07aae98b","kind":"source","path":"crates/distribution/src/lib.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"4c98988f956ba87d7341d2d1db414fbd07aae98b","kind":"proof","path":"crates/distribution/src/asset_identity.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"4c98988f956ba87d7341d2d1db414fbd07aae98b","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"4c98988f956ba87d7341d2d1db414fbd07aae98b","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"4c98988f956ba87d7341d2d1db414fbd07aae98b","kind":"rule","rule":"recovery.bounded","repository":"chrono-harness/chrono-harness-instructions","sha256":"f80b714723a2d9234450ab66eddbaa9bd2cc173a2be8f20b1e68d497f0a055f1"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"3135a028c0162cad6eea6176e416182b4975bf12","kind":"source","path":"crates/distribution/src/lib.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"3135a028c0162cad6eea6176e416182b4975bf12","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"3135a028c0162cad6eea6176e416182b4975bf12","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"3135a028c0162cad6eea6176e416182b4975bf12","kind":"rule","rule":"goal.deliverable","repository":"chrono-harness/chrono-harness-instructions","sha256":"08147009fa645275c82c58fdfcd146bd43f147661ed11dda00b1219fb0eb1176"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"0539a4c614f68277b654bebdcb061b72313178cf","kind":"source","path":"crates/distribution/src/mise_install.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"0539a4c614f68277b654bebdcb061b72313178cf","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"0539a4c614f68277b654bebdcb061b72313178cf","kind":"host","path":".chrono-harness/install-tools.sh","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"0539a4c614f68277b654bebdcb061b72313178cf","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"0539a4c614f68277b654bebdcb061b72313178cf","kind":"rule","rule":"method.entry","repository":"chrono-harness/chrono-harness-instructions","sha256":"7b74ad7c2de4229ed2a1b2c743acf5c34f508b4a462159d0bac4889ba0c1f233"},
+
+  {"requirement":"distribution/verified-tool-install","criterion":"dad3708f3f5e384227396260d1afa2fa8e72c00a","kind":"source","path":"crates/distribution/src/mise_install.rs","owner":"distribution"},
+  {"requirement":"distribution/verified-tool-install","criterion":"dad3708f3f5e384227396260d1afa2fa8e72c00a","kind":"test","path":"crates/distribution-tests/tests/installation.rs","owner":"distribution-tests"},
+  {"requirement":"distribution/verified-tool-install","criterion":"dad3708f3f5e384227396260d1afa2fa8e72c00a","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"distribution/verified-tool-install","criterion":"dad3708f3f5e384227396260d1afa2fa8e72c00a","kind":"rule","rule":"recovery.bounded","repository":"chrono-harness/chrono-harness-instructions","sha256":"f80b714723a2d9234450ab66eddbaa9bd2cc173a2be8f20b1e68d497f0a055f1"}
+]
