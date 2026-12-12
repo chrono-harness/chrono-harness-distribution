@@ -1,7 +1,7 @@
-name: CI, Judge CI and Host Bootstrap developer installation
+name: Preserve developer installation in twelve fixed component checkouts
 on:
   push:
-    branches: [fixture/167-three-developer-hosts]
+    branches: [fixture/164-verified-component-paths]
 permissions:
   contents: read
 jobs:
@@ -11,21 +11,66 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-judge-ci
-            name: judge-ci
-            head: 09686f35f856d85c5a0043fd9864db63d5726d7e
-            base: 7517e08222278e63f35f0987dbde6d91b29b6172
-            program: chrono-judge-ci
-          - repository: chrono-harness/chrono-harness-ci
-            name: ci
-            head: 969f273fc0b73ff757cc203f5b5c3ed4495a5fc4
-            base: ca52241cc1b7630706bc8781c61140ca91dcbcbf
-            program: chrono-ci
-          - repository: chrono-harness/chrono-harness-host-bootstrap
-            name: host-bootstrap
-            head: 87d7bfef3c0c62a8dc9d49fe4446433b4296a5ce
-            base: 2ccc1740271d73861a1f19feb181139e013773f1
-            program: chrono-host-bootstrap
+          - repository: chrono-harness/chrono-harness-distribution
+            name: distribution
+            head: 6f997098f5656295d4ab61ab2cd60ea51fc397ea
+            base: 74a0028545c2fccc8c63db89297b274e2392e0a9
+            program: chrono-distribution
+          - repository: chrono-harness/chrono-harness-runner
+            name: runner
+            head: 4e58d4196ce30c6099848617ec8a33a5e8d6cb9f
+            base: 23237743e79d2f2f5b9945b30614a7cac583af10
+            program: chrono-harness
+          - repository: chrono-harness/chrono-harness-diagnostics
+            name: diagnostics
+            head: f1839943aa8f1bed6d965ffcd80012b6f63061a1
+            base: f12f3c854515cc9050f1f529bfb76f5f83aea8be
+            program: chrono-diagnostics
+          - repository: chrono-harness/chrono-harness-inputs
+            name: inputs
+            head: 83474584f4ef5890608c47ccc752cb60ce3ae096
+            base: e9892ab4b19c9fa36716159a35cb7ccad79fd50e
+            program: chrono-inputs
+          - repository: chrono-harness/chrono-harness-judge-registration
+            name: judge-registration
+            head: f360e333d06a8e64089dd559fdd5bb34074225dd
+            base: d9a717999660e8621a31132be8e5aba800bfbcfa
+            program: chrono-judge-registration
+          - repository: chrono-harness/chrono-harness-test-git
+            name: test-git
+            head: c473c29c55def6d00e322f07d334d1e42225b7cd
+            base: 21f17f07b326f8d4235e0e42ea60bfec8fce097b
+            program: chrono-test-git
+          - repository: chrono-harness/chrono-harness-judge-cost
+            name: judge-cost
+            head: 6615cb900f52e05ef79bc0ccfee11b20772d1b8d
+            base: d730bd06389abeb100c762121ed0b7488d02a329
+            program: chrono-judge-cost
+          - repository: chrono-harness/chrono-harness-judge-mixed
+            name: judge-mixed
+            head: 0afe30d61ee1ff8b669190e17f5d5eedbf0581eb
+            base: afb1e0769774fd6c4a4c60479afa2497c404f48c
+            program: chrono-judge-mixed
+          - repository: chrono-harness/chrono-harness-judge-filemap
+            name: judge-filemap
+            head: 23cfedeaaf05f2a775fc680242a5789d5335b135
+            base: 54acafbc860fe5c6ef10537718789b4a3a432515
+            program: chrono-judge-filemap
+          - repository: chrono-harness/chrono-harness-judge-routes
+            name: judge-routes
+            head: 7d2b54b50592b52031749a28c2a07f545659f67c
+            base: ed9ece8a76b5a69130ac68a45b8ae5f198203286
+            program: chrono-judge-routes
+          - repository: chrono-harness/chrono-harness-judge-projects
+            name: judge-projects
+            head: 155b211a161eb37129a27d4b5e1e8f2d3341e242
+            base: f1afc28147fc2cdba92a0360d02dced0b43259fc
+            program: chrono-judge-projects
+          - repository: chrono-harness/chrono-harness-judge-workflow
+            name: judge-workflow
+            head: 459732355f6794a45a0198fe84badd10b4e5f7a3
+            base: 7f4fb4b3eb4a80c41967284ab967db41882aa376
+            program: chrono-judge-workflow
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -94,9 +139,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { component: judge-ci, base: 7517e08222278e63f35f0987dbde6d91b29b6172, head: 09686f35f856d85c5a0043fd9864db63d5726d7e }
-          - { component: ci, base: ca52241cc1b7630706bc8781c61140ca91dcbcbf, head: 969f273fc0b73ff757cc203f5b5c3ed4495a5fc4 }
-          - { component: host-bootstrap, base: 2ccc1740271d73861a1f19feb181139e013773f1, head: 87d7bfef3c0c62a8dc9d49fe4446433b4296a5ce }
+          - { component: distribution, base: 74a0028545c2fccc8c63db89297b274e2392e0a9, head: 6f997098f5656295d4ab61ab2cd60ea51fc397ea }
+          - { component: runner, base: 23237743e79d2f2f5b9945b30614a7cac583af10, head: 4e58d4196ce30c6099848617ec8a33a5e8d6cb9f }
+          - { component: diagnostics, base: f12f3c854515cc9050f1f529bfb76f5f83aea8be, head: f1839943aa8f1bed6d965ffcd80012b6f63061a1 }
+          - { component: inputs, base: e9892ab4b19c9fa36716159a35cb7ccad79fd50e, head: 83474584f4ef5890608c47ccc752cb60ce3ae096 }
+          - { component: judge-registration, base: d9a717999660e8621a31132be8e5aba800bfbcfa, head: f360e333d06a8e64089dd559fdd5bb34074225dd }
+          - { component: test-git, base: 21f17f07b326f8d4235e0e42ea60bfec8fce097b, head: c473c29c55def6d00e322f07d334d1e42225b7cd }
+          - { component: judge-cost, base: d730bd06389abeb100c762121ed0b7488d02a329, head: 6615cb900f52e05ef79bc0ccfee11b20772d1b8d }
+          - { component: judge-mixed, base: afb1e0769774fd6c4a4c60479afa2497c404f48c, head: 0afe30d61ee1ff8b669190e17f5d5eedbf0581eb }
+          - { component: judge-filemap, base: 54acafbc860fe5c6ef10537718789b4a3a432515, head: 23cfedeaaf05f2a775fc680242a5789d5335b135 }
+          - { component: judge-routes, base: ed9ece8a76b5a69130ac68a45b8ae5f198203286, head: 7d2b54b50592b52031749a28c2a07f545659f67c }
+          - { component: judge-projects, base: f1afc28147fc2cdba92a0360d02dced0b43259fc, head: 155b211a161eb37129a27d4b5e1e8f2d3341e242 }
+          - { component: judge-workflow, base: 7f4fb4b3eb4a80c41967284ab967db41882aa376, head: 459732355f6794a45a0198fe84badd10b4e5f7a3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
