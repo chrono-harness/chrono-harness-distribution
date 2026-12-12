@@ -172,10 +172,14 @@ pub fn recipe(disabled: bool, pinned: bool, fixed: bool, overridden: bool) -> (r
     else if fixed && !overridden { Recipe::FixedCi } else { Recipe::Resolve }
 }
 
-/// Only a default tag in receipt mode can use a matching host recipe.
-pub fn reuse_exact(overridden: bool, overlay: bool, exact: bool, matched: bool) -> (use_local: bool)
-    ensures use_local == (!overridden && !overlay && exact && matched),
-{ !overridden && !overlay && exact && matched }
+/// Explicit channel requests still consult upstream, including an explicit tag.
+pub fn may_reuse_exact(overridden: bool, overlay: bool, exact: bool) -> (ok: bool)
+    ensures ok == (!overridden && !overlay && exact),
+{ !overridden && !overlay && exact }
+
+pub fn exact_tool(name: &str, bin: &str, selected: &str, version: &str) -> (ok: bool)
+    ensures ok == (name@ == bin@ && selected@ == version@),
+{ name == bin && selected == version }
 
 pub fn same_release_asset(url: &str, expected: &str, digest: &[u8]) -> (ok: bool)
     ensures ok == (url@ == expected@ && digest.len() == 64
@@ -535,9 +539,14 @@ mod native {
             return false;
         };
         let field = |name: &str| entry.get(name).and_then(toml::Value::as_str);
-        if field("version") != tool.selector.strip_prefix('v')
-            || field("bin") != Some(&tool.command)
-        {
+        let (Some(version), Some(bin), Some(selected)) = (
+            field("version"),
+            field("bin"),
+            tool.selector.strip_prefix('v'),
+        ) else {
+            return false;
+        };
+        if !super::exact_tool(&tool.command, bin, selected, version) {
             return false;
         }
         let asset = |platform: &str, machine: &str| {
@@ -1534,20 +1543,19 @@ mod native {
                     Recipe::Pinned => &pins,
                     Recipe::FixedCi => &self.manifest,
                     Recipe::Resolve => {
-                        let exact = exact_tag(&selector);
-                        let overlay = self.plan.selection == Selection::MiseOverlay;
-                        let matched = self.channel.is_none()
-                            && !overlay
-                            && exact
-                            && local
-                                .get_or_init(|| {
-                                    fs::read_to_string(&pins)
-                                        .ok()
-                                        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-                                })
-                                .as_ref()
-                                .is_some_and(|settings| local_recipe(settings, &key, tool));
-                        if super::reuse_exact(self.channel.is_some(), overlay, exact, matched) {
+                        if super::may_reuse_exact(
+                            self.channel.is_some(),
+                            self.plan.selection == Selection::MiseOverlay,
+                            exact_tag(&selector),
+                        ) && local
+                            .get_or_init(|| {
+                                fs::read_to_string(&pins)
+                                    .ok()
+                                    .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+                            })
+                            .as_ref()
+                            .is_some_and(|settings| local_recipe(settings, &key, tool))
+                        {
                             &pins
                         } else {
                             self.dynamic(tool, &selector)?;

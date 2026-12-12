@@ -1805,6 +1805,15 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
         ],
         22,
     );
+    fs::write(stage.path().join("fixture"), b"changed").unwrap();
+    let (calls, _) = run(&ci, 1);
+    assert!(
+        calls
+            .iter()
+            .all(|(name, _)| name != "curl" && name != "chrono-host-release")
+    );
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), published);
+    fs::write(stage.path().join("fixture"), b"fixture").unwrap();
     fs::remove_file(&pins).unwrap();
     let previous = fs::read(&receipt).unwrap();
     for (channel, status) in [("v9.9.9", 2), ("all", 1), ("", 1), ("v1.2.3\nbad", 1)] {
