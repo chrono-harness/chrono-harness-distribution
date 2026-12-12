@@ -42,10 +42,10 @@ fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
 }
 
 fn matches_host_template(roadmap: &String, workflow: &String, installer: &String) -> (matched: bool)
-    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b"@ && installer@ == "3ccebafeab62408518a3f1f64c8104ce50818cc46cf9fc1813067fbbfa25ba5e"@),
+    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b"@ && installer@ == "e3226a9df23f4f49fb244a399d6512bb852658663c3a7613172028b849978f1a"@),
 {
     roadmap.eq(&"42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string()) && workflow.eq(&"c385b403e8ced62415039e97458c0c42a856ca05bc770cf35b9f3423c037075b".to_string())
-        && installer.eq(&"3ccebafeab62408518a3f1f64c8104ce50818cc46cf9fc1813067fbbfa25ba5e".to_string())
+        && installer.eq(&"e3226a9df23f4f49fb244a399d6512bb852658663c3a7613172028b849978f1a".to_string())
 }
 
 fn expect(ok: bool)
@@ -81,8 +81,10 @@ fn action_install_selects_only_the_three_published_runner_platforms() {
 #[test]
 fn hosted_ci_consumes_action_outputs_and_keeps_pinned_mise_fallbacks() {
     let source = deployed_ci_installer();
+    assert!(source.split_whitespace().any(|word| word == "chrono-ci"));
+    assert!(!source.contains("chrono-ci) executable="));
     for expected in [
-        "CHRONO_CI_EXECUTABLE",
+        "chrono-judge-ci) executable=${CHRONO_CI_JUDGE_CI_EXECUTABLE",
         "CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE",
         "?request=$request",
         r#""$manager" -C "$mise_dir" install "http:$tool""#,
