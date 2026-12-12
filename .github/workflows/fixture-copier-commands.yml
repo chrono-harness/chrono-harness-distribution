@@ -1,7 +1,7 @@
-name: Instructions and worktree checkout installation
+name: CI, Judge CI and Host Bootstrap developer installation
 on:
   push:
-    branches: [fixture/167-cwd-release-commands]
+    branches: [fixture/167-three-developer-hosts]
 permissions:
   contents: read
 jobs:
@@ -11,16 +11,21 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
         host:
-          - repository: chrono-harness/chrono-harness-instructions
-            name: instructions
-            head: df737c398c277d35603f173e035333551ddd3f81
-            base: a1876e2437841bfb237927d7ad71dd23db1e6cce
-            program: chrono-instructions
-          - repository: chrono-harness/chrono-harness-worktree
-            name: worktree
-            head: 482f62e8402d6fa0050485e5e29ea4638769a307
-            base: 8dc3da4dd5b227cdd914efe2f8d23451d05a7fcb
-            program: chrono-worktree
+          - repository: chrono-harness/chrono-harness-judge-ci
+            name: judge-ci
+            head: 09686f35f856d85c5a0043fd9864db63d5726d7e
+            base: 7517e08222278e63f35f0987dbde6d91b29b6172
+            program: chrono-judge-ci
+          - repository: chrono-harness/chrono-harness-ci
+            name: ci
+            head: 969f273fc0b73ff757cc203f5b5c3ed4495a5fc4
+            base: ca52241cc1b7630706bc8781c61140ca91dcbcbf
+            program: chrono-ci
+          - repository: chrono-harness/chrono-harness-host-bootstrap
+            name: host-bootstrap
+            head: 87d7bfef3c0c62a8dc9d49fe4446433b4296a5ce
+            base: 2ccc1740271d73861a1f19feb181139e013773f1
+            program: chrono-host-bootstrap
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -89,8 +94,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { component: instructions, base: a1876e2437841bfb237927d7ad71dd23db1e6cce, head: df737c398c277d35603f173e035333551ddd3f81 }
-          - { component: worktree, base: 8dc3da4dd5b227cdd914efe2f8d23451d05a7fcb, head: 482f62e8402d6fa0050485e5e29ea4638769a307 }
+          - { component: judge-ci, base: 7517e08222278e63f35f0987dbde6d91b29b6172, head: 09686f35f856d85c5a0043fd9864db63d5726d7e }
+          - { component: ci, base: ca52241cc1b7630706bc8781c61140ca91dcbcbf, head: 969f273fc0b73ff757cc203f5b5c3ed4495a5fc4 }
+          - { component: host-bootstrap, base: 2ccc1740271d73861a1f19feb181139e013773f1, head: 87d7bfef3c0c62a8dc9d49fe4446433b4296a5ce }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
