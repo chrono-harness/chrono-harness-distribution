@@ -303,6 +303,10 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             );
         }
         ("jq", ["-c", "input_line_number, .tools", path]) => {
+            if env::var_os("FIXTURE_JQ_READ_ERROR").is_some() {
+                eprintln!("jq: error: Could not open file {path}: No such file or directory");
+                process::exit(2);
+            }
             let source = fs::read_to_string(path).unwrap();
             let data: serde_json::Value = serde_json::from_str(&source).unwrap();
             println!("{}\n{}", source.trim_end().lines().count(), data["tools"]);

@@ -2181,6 +2181,16 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
         stage.path().join("jq"),
     )
     .unwrap();
+    let unreadable = cmd.env("FIXTURE_JQ_READ_ERROR", "1").output().unwrap();
+    assert_eq!(unreadable.status.code(), Some(2));
+    assert!(unreadable.stdout.is_empty());
+    assert_eq!(
+        unreadable.stderr,
+        b"jq: error: Could not open file .chrono-harness/config.json: No such file or directory\n"
+    );
+    assert!(!receipt.exists());
+    assert!(!harness.join("bin/fixture").exists());
+    cmd.env_remove("FIXTURE_JQ_READ_ERROR");
     let invalid = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
     assert_eq!(invalid.status.code(), Some(5), "{invalid:?}");
     assert_eq!(
