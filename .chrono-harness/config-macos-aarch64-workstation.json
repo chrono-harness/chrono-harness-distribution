@@ -4,8 +4,8 @@
   "enforcement": "enabled",
   "runner": {
     "path": ".chrono-harness/bin/chrono-harness",
-    "version": "0.1.47",
-    "sha256": "e412e20a5c320eb1c09909f738ad4d96fd1d05e748e7ccdc22734b23e097c50a"
+    "version": "0.1.48",
+    "sha256": "9188fd605663b712e3b63ef2cb5a0c5f966eeab060bb0f9b6f049cbe5d3076de"
   },
   "registries": {
     "judges": ".chrono-harness/judges-macos-aarch64.json",
