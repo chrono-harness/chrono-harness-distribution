@@ -154,7 +154,7 @@ macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-worktree
 
 
 [tools.rust]
-version = "1.95.0"
+version = "1.100.1"
 profile = "minimal"
 
 [tools."http:verus"]
