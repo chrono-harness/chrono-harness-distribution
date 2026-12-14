@@ -16,6 +16,10 @@
 
 产品位于 [`crates/distribution`](../crates/distribution)。原生测试位于 [`crates/distribution-tests`](../crates/distribution-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
 
+原生入口使用 Bash 3.0 起提供的 `set -o pipefail`。本地检查在准备固定提交时使用 Git 2.29 起提供的 `fetch --no-write-fetch-head`。检查保留实际工具版本和命令失败诊断。
+
+证明操作从固定且已校验的 Verus 发行包安装启动器。Routes 核对包内可执行文件的摘要，证明的输出身份见 [projects.json](projects.json)。
+
 原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 本仓现有的 `mise run harness-maintain-checks` 同时执行报告和编译目录的维护。
 
 要切换项目语言，在干净的工作区运行以下命令选择英文或简体中文。将生成文件和答案一起提交。
