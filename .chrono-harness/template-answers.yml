@@ -99,7 +99,7 @@ tool_install_channels: pinned
 tool_versions:
     chrono-ci: v0.1.40
     chrono-diagnostics: v0.1.9
-    chrono-harness: v0.1.49
+    chrono-harness: v0.1.50
     chrono-host-bootstrap: v0.1.29
     chrono-inputs: v0.1.24
     chrono-judge-ci: v0.1.28
