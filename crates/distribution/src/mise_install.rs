@@ -1153,7 +1153,7 @@ mod native {
     struct ReceiptInputs {
         request_path: PathBuf,
         request_sha256: String,
-        pins_sha256: String,
+        pins: Vec<u8>,
     }
 
     struct Installer<'a> {
@@ -1571,8 +1571,11 @@ mod native {
             }
             validate_target(&self.root, self.plan.selection)?;
             self.environment_exported = self.plan.command_lines.contains_key("version");
-            let pins = if self.receipt_inputs.is_some() {
-                self.work.path().join("chrono-harness.toml")
+            let pins = if let Some(inputs) = &self.receipt_inputs {
+                // All per-tool mise reads must use the same bytes as the recorded digest.
+                let snapshot = self.work.path().join("chrono-harness.toml");
+                fs::write(&snapshot, &inputs.pins)?;
+                snapshot
             } else {
                 self.config_dir.join("chrono-harness.toml")
             };
@@ -1766,8 +1769,9 @@ mod native {
         fn publish(&mut self) -> Result<()> {
             if let Some(inputs) = &self.receipt_inputs {
                 let pins = self.config_dir.join("chrono-harness.toml");
+                let pins_sha256 = hex::encode(Sha256::digest(&inputs.pins));
                 if !super::receipt_inputs_match(
-                    &inputs.pins_sha256,
+                    &pins_sha256,
                     &inputs.request_sha256,
                     &crate::native::file_identity(&pins)?.0,
                     &crate::native::file_identity(&inputs.request_path)?.0,
@@ -1777,7 +1781,7 @@ mod native {
                 if !self.receipt.is_empty() {
                     self.receipt.push_str(&format!(
                         "_chrono_pins_sha256 = \"{}\"\n_chrono_request_sha256 = \"{}\"\n",
-                        inputs.pins_sha256, inputs.request_sha256
+                        pins_sha256, inputs.request_sha256
                     ));
                 }
             }
@@ -2506,19 +2510,16 @@ mod native {
             Vec::new()
         };
         let config_dir = root.join(".config/mise/conf.d");
-        let work = ScratchDirectory::create(&root, &plan, &config_dir, ".chrono-install.", "work")?;
-        // All per-tool mise reads must use the same bytes as the recorded digest.
         let receipt_inputs = if plan.bind_receipt_inputs {
-            let pins = fs::read(config_dir.join("chrono-harness.toml"))?;
-            fs::write(work.path().join("chrono-harness.toml"), &pins)?;
             Some(ReceiptInputs {
                 request_path: input,
                 request_sha256: hex::encode(Sha256::digest(&request_bytes)),
-                pins_sha256: hex::encode(Sha256::digest(&pins)),
+                pins: fs::read(config_dir.join("chrono-harness.toml"))?,
             })
         } else {
             None
         };
+        let work = ScratchDirectory::create(&root, &plan, &config_dir, ".chrono-install.", "work")?;
         let manifest = work.path().join("mise.toml");
         let mut ignored = env::var_os("MISE_IGNORED_CONFIG_PATHS").unwrap_or_default();
         for name in [
