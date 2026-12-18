@@ -555,6 +555,9 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 eprintln!("fixture install failed");
                 process::exit(9);
             }
+            if let Some(input) = env::var_os("CHRONO_CHANGE_MISE_INPUT") {
+                fs::write(input, b"changed during installation").unwrap();
+            }
         }
         ("mise", ["-C", _, "which", command]) => println!("{}", fixture.join(command).display()),
         ("mise", ["which", command]) => {

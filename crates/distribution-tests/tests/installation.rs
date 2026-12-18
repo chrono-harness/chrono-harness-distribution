@@ -1540,6 +1540,14 @@ fn mise_install_verifies_the_actual_file_before_replacing_the_old_selection() {
     assert!(result.stdout.is_empty() && result.stderr.is_empty());
     assert!(!receipt.exists());
     assert_eq!(fs::read_dir(&config).unwrap().count(), 1);
+
+    let mut plan: Value = serde_json::from_slice(&fs::read(root.join(request)).unwrap()).unwrap();
+    plan["bind_receipt_inputs"] = json!(true);
+    save(&root.join(request), &plan);
+    fs::write(&receipt, old).unwrap();
+    let result = cmd.output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!receipt.exists(), "empty receipt must stay empty");
 }
 
 #[cfg(test)]
@@ -1621,6 +1629,71 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     assert_eq!(result.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
     assert_eq!(fs::read(&calls).unwrap(), before);
+}
+
+#[test]
+fn mise_receipt_tracks_the_installed_request_and_pins_until_publication() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join("host");
+    let config = root.join(".config/mise/conf.d");
+    let package = stage.path().join("packaged installer");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&package).unwrap();
+    let request = package.join("request.json");
+    let plan = json!({
+        "tools":[{"command":"fixture","repository":"example/fixture","selector":"v1.2.3"}],
+        "selection":"receipt", "bind_registered":false, "bind_receipt_inputs":true,
+        "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+    });
+    save(&request, &plan);
+    let pins = config.join("chrono-harness.toml");
+    let digest = hex::encode(Sha256::digest(b"fixture"));
+    fs::write(stage.path().join("fixture"), b"fixture").unwrap();
+    fs::write(&pins, format!(
+        "[tools.\"http:fixture\"]\nversion=\"1.2.3\"\nbin=\"fixture\"\n[tools.\"http:fixture\".platforms]\n\
+         linux-x64={{url=\"https://github.com/example/fixture/releases/download/v1.2.3/fixture-linux-x86_64\",checksum=\"sha256:{digest}\"}}\n\
+         macos-arm64={{url=\"https://github.com/example/fixture/releases/download/v1.2.3/fixture-macos-aarch64\",checksum=\"sha256:{digest}\"}}\n"
+    )).unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        stage.path().join("mise"),
+    )
+    .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    cmd.args(["install-mise", "--host-root"])
+        .arg(&root)
+        .arg("--request-root")
+        .arg(&package)
+        .args(["--request", "request.json"])
+        .env_remove("CHRONO_TOOL_CHANNEL")
+        .env_remove("CHRONO_CI_FIXED_PINS")
+        .env("PATH", stage.path())
+        .env("CHRONO_MISE_FIXTURE", stage.path());
+    let receipt = root.join(".chrono-harness/state/tool-selection/versions.toml");
+    let expected = format!(
+        "fixture = [\"1.2.3\", \"sha256:{digest}\", \"sha256:{digest}\"]\n\
+         _chrono_pins_sha256 = \"{}\"\n_chrono_request_sha256 = \"{}\"\n",
+        file_identity(&pins).unwrap().0,
+        file_identity(&request).unwrap().0,
+    );
+    let result = cmd.output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+    for path in [&pins, &request] {
+        let original = fs::read(path).unwrap();
+        fs::write(&receipt, b"previous selection").unwrap();
+        let result = cmd.env("CHRONO_CHANGE_MISE_INPUT", path).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(
+            result.stderr,
+            b"Installation inputs changed before publication.\n"
+        );
+        assert_eq!(fs::read(&receipt).unwrap(), b"previous selection");
+        fs::write(path, original).unwrap();
+    }
+    let result = cmd.env_remove("CHRONO_CHANGE_MISE_INPUT").output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
 }
 
 #[cfg(test)]
