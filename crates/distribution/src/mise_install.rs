@@ -177,6 +177,10 @@ pub fn may_reuse_exact(overridden: bool, overlay: bool, exact: bool) -> (ok: boo
     ensures ok == (!overridden && !overlay && exact),
 { !overridden && !overlay && exact }
 
+pub fn receipt_inputs_match(pins: &str, request: &str, live_pins: &str, live_request: &str) -> (ok: bool)
+    ensures ok == (pins@ == live_pins@ && request@ == live_request@),
+{ pins == live_pins && request == live_request }
+
 pub fn exact_tool(name: &str, bin: &str, selected: &str, version: &str) -> (ok: bool)
     ensures ok == (name@ == bin@ && selected@ == version@),
 { name == bin && selected == version }
@@ -313,6 +317,7 @@ mod native {
     use super::{Recipe, Step, admitted_target, recipe, registered_prefix, steps};
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
+    use sha2::{Digest, Sha256};
     use std::{
         collections::{BTreeMap, BTreeSet},
         env,
@@ -364,6 +369,8 @@ mod native {
         tools: Vec<Tool>,
         selection: Selection,
         bind_registered: bool,
+        #[serde(default)]
+        bind_receipt_inputs: bool,
         #[serde(default)]
         ignore_ci_fixed_pins: bool,
         resolver: Resolver,
@@ -1143,6 +1150,12 @@ mod native {
         Ok(Some(token))
     }
 
+    struct ReceiptInputs {
+        request_path: PathBuf,
+        request_sha256: String,
+        pins_sha256: String,
+    }
+
     struct Installer<'a> {
         root: PathBuf,
         plan: &'a Plan,
@@ -1159,6 +1172,7 @@ mod native {
         environment_exported: bool,
         manifest: PathBuf,
         receipt: String,
+        receipt_inputs: Option<ReceiptInputs>,
         programs: Vec<String>,
         selected: Vec<Selected>,
         verified: BTreeMap<String, PathBuf>,
@@ -1557,7 +1571,11 @@ mod native {
             }
             validate_target(&self.root, self.plan.selection)?;
             self.environment_exported = self.plan.command_lines.contains_key("version");
-            let pins = self.config_dir.join("chrono-harness.toml");
+            let pins = if self.receipt_inputs.is_some() {
+                self.work.path().join("chrono-harness.toml")
+            } else {
+                self.config_dir.join("chrono-harness.toml")
+            };
             let local = std::cell::OnceCell::new();
             let shell_files = self.plan.command_lines.contains_key("version");
             let mut checksums = if shell_files {
@@ -1745,7 +1763,24 @@ mod native {
             }
             Ok(())
         }
-        fn publish(&self) -> Result<()> {
+        fn publish(&mut self) -> Result<()> {
+            if let Some(inputs) = &self.receipt_inputs {
+                let pins = self.config_dir.join("chrono-harness.toml");
+                if !super::receipt_inputs_match(
+                    &inputs.pins_sha256,
+                    &inputs.request_sha256,
+                    &crate::native::file_identity(&pins)?.0,
+                    &crate::native::file_identity(&inputs.request_path)?.0,
+                ) {
+                    return fail("Installation inputs changed before publication.");
+                }
+                if !self.receipt.is_empty() {
+                    self.receipt.push_str(&format!(
+                        "_chrono_pins_sha256 = \"{}\"\n_chrono_request_sha256 = \"{}\"\n",
+                        inputs.pins_sha256, inputs.request_sha256
+                    ));
+                }
+            }
             fn remove(path: &Path) -> Result<()> {
                 match fs::remove_file(path) {
                     Ok(()) => Ok(()),
@@ -2409,8 +2444,11 @@ mod native {
         let root = Path::new(request.host).canonicalize()?;
         let request_root = Path::new(request.request_root).canonicalize()?;
         let input = crate::member_path(&request_root, request.member)?;
-        let plan: Plan =
-            serde_json::from_reader(fs::File::open(&input)?).map_err(|e| e.to_string())?;
+        let request_bytes = fs::read(&input)?;
+        let plan: Plan = serde_json::from_slice(&request_bytes).map_err(|e| e.to_string())?;
+        if plan.bind_receipt_inputs && plan.selection != Selection::Receipt {
+            return fail("bind_receipt_inputs requires receipt selection.");
+        }
         if let Some(startup) = &plan.foreign_startup {
             if crate::member_path(&root, &startup.installed_request)? != input {
                 super::check_startup_files(&mut SourceFiles {
@@ -2469,6 +2507,18 @@ mod native {
         };
         let config_dir = root.join(".config/mise/conf.d");
         let work = ScratchDirectory::create(&root, &plan, &config_dir, ".chrono-install.", "work")?;
+        // All per-tool mise reads must use the same bytes as the recorded digest.
+        let receipt_inputs = if plan.bind_receipt_inputs {
+            let pins = fs::read(config_dir.join("chrono-harness.toml"))?;
+            fs::write(work.path().join("chrono-harness.toml"), &pins)?;
+            Some(ReceiptInputs {
+                request_path: input,
+                request_sha256: hex::encode(Sha256::digest(&request_bytes)),
+                pins_sha256: hex::encode(Sha256::digest(&pins)),
+            })
+        } else {
+            None
+        };
         let manifest = work.path().join("mise.toml");
         let mut ignored = env::var_os("MISE_IGNORED_CONFIG_PATHS").unwrap_or_default();
         for name in [
@@ -2504,6 +2554,7 @@ mod native {
             environment_exported: false,
             manifest,
             receipt: String::new(),
+            receipt_inputs,
             programs,
             selected: Vec::new(),
             verified: BTreeMap::new(),
