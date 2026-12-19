@@ -27,7 +27,7 @@ Selected tools include `cache`, `ci`, `diagnostics`, `distribution`, `harness`, 
 
 [Rule selection](.chrono-harness/rules.json) uses `{"mode":"all"}` for current and future upstream rules. Use `exclude` with `all` for exceptions, `only` with `include` for a subset or `{"mode":"off"}` to disable inheritance.
 
-At task start run `mise run harness-setup` to install selected tools and refresh this block. Reread this guide on success. If upstream is unavailable the command reports failure and preserves the last block. Keep local instructions outside the markers. The [Chinese copy](CLAUDE.zh-CN.md) records the corresponding Chinese selection. See [attribution](docs/licenses/methodology-attribution.md) and the [Apache license](docs/licenses/trureturing-Apache-2.0.txt).
+At task start run `mise run harness-setup` to install selected tools and refresh this block. Reread this guide on success. If upstream is unavailable the command reports failure and preserves the last block. Keep local instructions outside the markers. The [Chinese copy](CLAUDE.zh-CN.md) records the corresponding Chinese selection. Read the attribution in [English](docs/licenses/methodology-attribution.md) or [简体中文](docs/licenses/methodology-attribution.zh-CN.md) and the [Apache license](docs/licenses/trureturing-Apache-2.0.txt).
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
