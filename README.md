@@ -1,56 +1,99 @@
 # chrono-harness-distribution
 
-构建发布清单、生成安装器并验证安装。
+[简体中文](README.zh-CN.md) · [Development and checks](.chrono-harness/USAGE.md) · [Product specification](spec/catalog.json)
 
-使用 `cargo build --locked --manifest-path crates/distribution/Cargo.toml` 构建。运行 `mise trust` 后，`./check.sh` 按 Git 变更执行登记的检查。发行资产或启动器变更会选中资产身份、独立预期及启动器模型的 Verus 证明，以及依赖来源检查、原生构建和安装用例。
+Build release manifests, generate installers and verify installed tools with `chrono-distribution`.
 
-使用仓库的独立发行安装 `chrono-distribution`。下载对应平台的二进制和 `SHA256SUMS`，核对摘要后安装在工作树外。命令的 JSON 成果写入标准输出，诊断写入标准错误。
+## Install for the first time
 
-安装成功时，`install` 在 stdout 返回 `chrono-install-result/v1`，包含发行身份、平台和各工具的路径、长度、SHA-256。需要留存结果的调用方可将此次输出写入自己的持久存储。
+Download your platform binary and `SHA256SUMS` from the same [standalone release](https://github.com/chrono-harness/chrono-harness-distribution/releases). Verify the digest before installing outside the worktree. Commands write JSON results to stdout and diagnostics to stderr.
 
-发行清单、安装声明和来源约束由五条命令共同消费。打包时先核 Git 清洁状态，发布前再核清洁状态及原提交。合包生成的 `install.sh` 按平台选择安装器，校验安装器和清单后执行采用。宿主采用生成的启动器先核锁文件，再校验安装器并执行安装。两种脚本均按声明先比较文件长度，再比较 SHA-256。
+Check the installed version. With a verified, pinned release’s `install.sh`, replace `NAME` with a manifest member. Repeat `--tool` for additional members or omit it to install the full selection.
 
-合包时读取已校验的各平台安装器声明。声明 `launch-release-v1` 的 Linux ELF 或 macOS Mach-O 程序自行取得发布清单，依次核对文件、长度和 SHA-256，再执行采用及安装。与旧版一起合包时，按对应平台原有的 `adopt` 和 `install` 接口调用。组装无需运行其他平台的程序。启动前仍由宿主的 sh 检查参数、找到平台并校验首个可执行文件。离线目录来源在整个过程中使用本地文件。
+```sh
+chrono-distribution --version
+sh install.sh --host-root . --tool NAME
+```
 
-生产与独立 Verus 根覆盖命令选项、清单准入、已观察的资产身份、两种启动器的步骤顺序、安装回滚和暂存回收条件。原始参数按位置取值，锁目的地须有固定前缀和唯一名称。打包仅在复查清洁状态和原提交后发布。回收在目录到期、成功取得租约、确认标记归属并清点全部成员后才开始删除。发行启动器由同一来源生成参数分类、散列工具优先级、源类型和校验顺序。Git、JSON 解码、POSIX shell、操作系统的锁与重命名、SHA-256 和下载命令提供外部观察。原生用例与实际发行验证这些接口的调用及结果。
+Successful `install` returns `chrono-install-result/v1` on stdout with the release identity, platform and each tool’s path, size and SHA-256. Persist the output in your own storage if you need an installation record.
 
-## GitHub 发行查询
+## Package, assemble and adopt
 
-运行 `install-mise` 时，动态选版先使用非空的 `GITHUB_TOKEN`，其次使用 `GH_TOKEN`。两者都没有时，只查询一次 `gh auth token --hostname github.com`。本机已经登录 gh 的开发者可直接运行宿主的 `mise run harness-setup`。没有 gh 或未登录时，公开发行仍可匿名查询。认证请求失败时保留失败和已有收据。
+Use local files throughout with an offline directory. Replace uppercase arguments with paths or member names. Repeat `--input` for multiple platforms. For HTTPS replace `--source-dir DIR` with `--base-url URL --curl PATH`.
 
-直接分页时，认证头通过标准输入发送给访问 api.github.com 的 curl。委托分页时，只有通过摘要校验的选版程序在下载分页时接收查询到的凭据。固定公开文件、重定向和其他工具不会收到从 gh 取得的令牌。完全使用固定版本且无需发行查询时不调用 gh。
+```sh
+chrono-distribution pack --root ROOT --plan PLAN --output PLATFORM
+chrono-distribution assemble --input PLATFORM --output RELEASE --source-dir DIR
+chrono-distribution adopt --host-root ROOT --manifest FILE --source-dir DIR --tool NAME
+chrono-distribution install --host-root ROOT
+```
 
-## 本地检查产物
+The five core operations, including maintenance, share release, installation and source constraints. Packaging checks a clean Git tree before starting and checks cleanliness and the original commit again before publication. The assembled `install.sh` selects a platform installer, verifies it and the manifest, then adopts. The launcher generated during adoption checks the host lockfile first, verifies the installer and installs. Both scripts compare declared length before SHA-256.
 
-本仓的单元和汇总检查在各自的业务目录发布原件。判官读回本次 Verus 编译库及依赖文件后，成功的操作会释放这两份文件。检查报告的保留窗口为 24 小时，需要长期保存的报告及其引用原件须在窗口内按相对路径转存，并在检出外读回。
+Assembly reads verified platform declarations without running foreign binaries. Linux ELF and macOS Mach-O installers declaring `launch-release-v1` fetch the manifest, check the file, size and SHA-256 in order, then adopt and install. Mixed releases use the existing `adopt` and `install` interfaces on older platforms. The host shell still checks arguments, identifies the platform and verifies the first executable before launch.
 
-运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
+## Download and verify assets
 
-原生 adopt/install 共用宿主安装锁。安装中断后可用同一版本重试。准备中的下载位于 `.chrono-harness/distribution-work/` 的专用目录，宿主的维护执行者可调用 `chrono-distribution maintain --host-root . --keep-seconds 86400`，单位为秒。需要保留的原件应在窗口内转存，读取期间可对专用目录持共享锁。命令在 stdout 返回本轮清理的目录数。发布中断或替换失败时应先检查原有目的地和恢复目录中的备份。旧版本留下的锁与未登记的目录需要按其原操作核实归属。
+For a standalone GitHub Release pinned through mise HTTP, run `chrono-distribution install-http --host-root . --pin PATH --repository OWNER/REPO --program NAME --reserved DIR`. Executable names are `NAME-linux-x86_64`, `NAME-linux-aarch64`, `NAME-macos-x86_64` or `NAME-macos-aarch64`. The installer checks the platform URL and expected SHA-256 from the pinned TOML before delegating to mise. On each reuse it recomputes SHA-256 from disk and checks ownership of the version directory and actual file. Reserve the other host installer’s directory with `--reserved`. A missing platform asset returns `installed: false`.
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list distribution` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+For one asset run `chrono-distribution fetch-release --repository OWNER/REPO --tag TAG --asset NAME --output FILE --sha256 HEX`. To compare a complete JSON document use `--expected-json EXPECTED.json` in place of the digest. Only verified content replaces the output. HTTP 618 triggers a fresh lookup at the original release URL, up to three attempts.
 
-独立 GitHub Release 使用 mise HTTP pin 时，运行 `chrono-distribution install-http --host-root . --pin PATH --repository OWNER/REPO --program NAME --reserved DIR`。平台的可执行文件名采用 `NAME-linux-x86_64`、`NAME-linux-aarch64`、`NAME-macos-x86_64` 或 `NAME-macos-aarch64`。命令从固定 TOML 校验平台 URL 与预期 SHA-256，再委托 mise 安装。每次复用都从文件重新计算 SHA-256，并校验版本目录和实际文件的归属。宿主其他安装器的目录由 `--reserved` 提供。无此平台资产时返回 `installed: false`。
+If you hold the identity of a manifest inside the package, run `chrono-distribution fetch-published --repository OWNER/REPO --tag TAG --asset NAME --output FILE -- VERIFIER [ARG...]`. The authenticated GitHub CLI reads the published tag and complete asset inventory and downloads by asset ID into staging. After checking declared size and any supplied SHA-256, the command appends the staged path to your read-only verifier’s arguments. Return the verdict by exit status. Atomic replacement occurs only after every check passes.
 
-从 GitHub Release 取单个资产时，运行 `chrono-distribution fetch-release --repository OWNER/REPO --tag TAG --asset NAME --output FILE --sha256 HEX`。比较发布的 JSON 与本地完整文档时，使用 `--expected-json EXPECTED.json`。通过校验后才替换输出。HTTP 618 时从原发布入口重新取址，最多三次。
+## Install multiple tools and manage receipts
 
-调用方持有包内清单身份时，运行 `chrono-distribution fetch-published --repository OWNER/REPO --tag TAG --asset NAME --output FILE -- VERIFIER [ARG...]`。该入口使用已认证的 GitHub CLI 读取已发布标签和完整资产列表，按资产 ID 下载暂存文件。它核对发布方声明的长度及提供的 SHA-256，再把暂存路径作为最后一个参数传给调用方的只读校验命令。命令须以退出码报告结果。校验全部通过后才原子替换 FILE。
+Copier hosts run `chrono-distribution install-mise --host-root ROOT --request PATH`. The request lives under the host by default. To distribute it with the launcher, use `--host-root ROOT --request-root DIR --request PATH`. The relative path must be within the chosen directory. Configuration and receipts always live under ROOT.
 
-Copier 宿主的多工具 mise 安装入口为 `chrono-distribution install-mise --host-root ROOT --request PATH`。默认从宿主读取 PATH。随启动器分发请求时，使用 `--host-root ROOT --request-root DIR --request PATH` 从 DIR 读取请求。PATH 必须是所选目录内的相对成员。安装配置与收据始终位于 ROOT 中。请求列出每个选装命令的仓库、通道，以及选版器的版本和两个平台 SHA-256。它先安装宿主声明的工具，核对实际文件，再发布选择并绑定登记的程序。成功时保留外部安装命令的输出，子命令失败时返回其退出码。宿主可用 `CHRONO_TOOL_CHANNEL` 临时指定 stable、preview 或精确标签。
+The request lists repositories and channels for each selected command and pins the resolver version and both platform SHA-256 values. Install the declared tools, verify the actual files, publish the selection and bind registered programs in that order. Success preserves external installer output. A failed subcommand returns its exit status. Use `CHRONO_TOOL_CHANNEL` to override the channel temporarily with stable, preview or an exact tag.
 
-使用版本收据时，默认的精确标签可以直接使用宿主的 `chrono-harness.toml`。要求命令名、版本、仓库及两个平台的 GitHub 下载地址相符，且均有完整的 SHA-256。安装后仍验证实际文件，验证成功后才更新原收据。缺少匹配配方时继续查询发行信息。显式指定 `CHRONO_TOOL_CHANNEL`、动态频道和发布 mise 覆盖文件时保持原有选版方式。
+For version receipts, default exact tags can use the host’s `chrono-harness.toml` directly. Command name, version, repository and GitHub URLs for both platforms must match and supply full SHA-256 values. Replace the previous receipt only after verifying installed files. Missing matching recipes fall back to release lookup. Explicit channel overrides, dynamic channels and published mise override files keep the normal selection process.
 
-使用 `"selection": "receipt"` 的宿主可在安装请求中设置 `"bind_receipt_inputs": true`。安装器使用固定配方的快照，发布前核对配方和实际读取的请求文件。任一文件变化时安装失败并保留原收据。非空收据在同一次发布中写入两项原始字节的 SHA-256，`_chrono_pins_sha256` 对应 `.config/mise/conf.d/chrono-harness.toml`，`_chrono_request_sha256` 对应 `--request-root` 下的请求。使用方仅在两项都与当前输入匹配时采用这份选版。普通安装未产生覆盖项时移除旧收据。
+With `"selection": "receipt"` set `"bind_receipt_inputs": true` to snapshot the pinned recipe and recheck it and the actual request before publication. Either input changing fails installation and preserves the old receipt. Nonempty receipts record both raw SHA-256 values together. `_chrono_pins_sha256` covers `.config/mise/conf.d/chrono-harness.toml` and `_chrono_request_sha256` covers the request under `--request-root`. Consume the selection only when both inputs still match. Ordinary installs without overrides remove stale receipts.
 
-宿主可在 request 的 `command_lines.channel` 和 `command_lines.platform` 登记原 sh 命令的行号。声明前者时，安装器用宿主 grep 核对精确标签；声明后者时，安装器从 uname 读取实际平台。缺失命令的诊断使用启动器传入的 `CHRONO_PUBLIC_SH_ENTRY`。原通道函数来自 sourced 文件的宿主可用 `channel_definition` 登记该路径，供 macOS sh 风格的诊断使用。
+### Reproduce host diagnostics
 
-入口仓的安装请求选择 `"selection": "host-receipt"` 和 `"bind_registered": true`。此模式使用请求中固定的选版器及其两平台摘要，按 `--page-state` 读取 GitHub 的分页响应，再用 `--fresh-mise-tool` 生成配方。宿主的 `mise config get` 提供实际版本与校验和。安装和校验完成后先发布 `versions.toml`，再创建 `.chrono-harness/bin`、读取 `.chrono-harness/config.json` 的 `tools`，按登记顺序绑定程序。安装失败会保留原收据，登记失败可从已发布的新收据继续排查。启动脚本通过 `CHRONO_PUBLIC_SH_ENTRY=$0` 提供本次调用路径，`mise_settings_line` 和 `registry_line` 分别记录原脚本查询 mise 设置、读取单份登记的行号。宿主还可在 `command_lines` 中登记平台检查、临时目录、收据发布、程序绑定和退出清理的原命令行号。Rust 在同一阶段运行宿主命令，并将启动路径和登记行号用于找不到命令或缺少执行权限的诊断。
+Register original shell line numbers in `command_lines.channel` to check exact tags with host grep and `command_lines.platform` to read the platform with uname. Missing command diagnostics use the launcher’s `CHRONO_PUBLIC_SH_ENTRY`. For channel functions in sourced files, register their path in `channel_definition` for macOS shell diagnostics.
 
-绿色模板的安装请求通过 `ignore_ci_fixed_pins: true` 指定始终按本次选择生成收据。开发模板使用选版器的 `--fresh-mise-tool`。默认模板登记 `resolver.output: "mise-tool-with-sed"`，先用 `--mise-tool` 写出临时 `release.toml`，再由原 `sed` 把本次下载标识追加到 URL，并把结果写入 mise 配方。宿主在 `command_lines.resolve` 与 `command_lines.refresh_recipe` 登记这两次命令的原始诊断位置。
+The entry repository uses `"selection": "host-receipt"` and `"bind_registered": true`. The request pins the resolver and both platform digests. It interprets GitHub pagination with `--page-state` and generates recipes with `--fresh-mise-tool`. Host `mise config get` supplies the actual versions and checksums. After installation and verification, publish `versions.toml`, create `.chrono-harness/bin`, read `tools` from `.chrono-harness/config.json` and bind programs in registration order. Installation failures preserve the old receipt. For registration failures inspect the new receipt.
 
+Launchers pass `CHRONO_PUBLIC_SH_ENTRY=$0`. Record the original mise settings and individual registration reads in `mise_settings_line` and `registry_line`. Hosts can register platform checks, temporary directory creation, receipt publication, program binding and exit cleanup positions in `command_lines`. Rust runs host commands at the corresponding stage and uses the launcher path and line for missing commands or permission failures.
 
-历史宿主的固定组件由当前工作流调用 `chrono-distribution install-fixed-components --action ACTION --bindings BINDINGS` 安装。ACTION 是历史宿主的 fixed-components/action.yml。文件缺席时退出 0。BINDINGS 从当前受信工作流修订读取，格式为 `{"components":[{"repository":"chrono-harness/chrono-harness-runner","program":"chrono-harness","environment":"CHRONO_CI_HARNESS_EXECUTABLE"}]}`。调用方负责绑定历史宿主提交的来源。
+Green templates use `ignore_ci_fixed_pins: true` to generate receipts from the current selection. Development templates use `--fresh-mise-tool`. Default templates set `resolver.output: "mise-tool-with-sed"`, use `--mise-tool` to write temporary `release.toml`, then use the original sed command to append the current download identifier to URLs and write the mise recipe. Register diagnostic positions in `command_lines.resolve` and `command_lines.refresh_recipe`.
 
-程序按 Action 的选择顺序从各组织组件的完整提交读取 mise.toml，在 RUNNER_TEMP 留存原配方，核验所选平台每个发行程序的 SHA-256 和权限。所有组件成功后一次追加 GITHUB_ENV，后续步骤即可使用对应的 CHRONO_CI_*_EXECUTABLE。平台取 RUNNER_OS 和 RUNNER_ARCH。支持历史清单中的固定 uses、直接 executable 环境映射和对应的 printf 发布格式。未知声明和校验错误退出 1，平台不受支持退出 2，下载故障保留 curl 的退出码。
+<a id="github-发行查询"></a>
 
-宿主已用 GitHub Actions 锁登记组件时，传入 `--actions-lock PATH --workflow WORKFLOW`。BINDINGS 为各仓登记正整数 `owner_id` 和 `repo_id`。安装前逐项核对该工作流原生锁中的完整组件提交和仓库身份。
+## Query GitHub releases
+
+For dynamic selection `install-mise` uses the first nonempty `GITHUB_TOKEN` or `GH_TOKEN`. Otherwise it queries `gh auth token --hostname github.com` once. Developers signed in to gh can run the host’s `mise run harness-setup`. Public releases remain accessible anonymously without gh or a login. Failed authenticated requests retain the failure and existing receipt.
+
+Direct pagination passes the authorization header on stdin to curl for api.github.com. Only the digest-verified resolver receives credentials for delegated page downloads. Fixed public files, redirects and other tools never receive tokens obtained from gh. Fully pinned installs needing no lookup skip gh.
+
+## Install fixed components for historical hosts
+
+Current workflows run `chrono-distribution install-fixed-components --action ACTION --bindings BINDINGS`. ACTION points to the historical host’s fixed-components/action.yml. A missing Action exits 0. Read BINDINGS from the current trusted workflow revision, for example `{"components":[{"repository":"chrono-harness/chrono-harness-runner","program":"chrono-harness","environment":"CHRONO_CI_HARNESS_EXECUTABLE"}]}`. The caller binds the provenance of the historical host commit.
+
+Read each component’s mise.toml at its full commit in Action selection order, retain original recipes under RUNNER_TEMP and check platform binary SHA-256 values and permissions. Append GITHUB_ENV once after all components succeed. Later steps use the corresponding CHRONO_CI_*_EXECUTABLE variables. RUNNER_OS and RUNNER_ARCH determine the platform. Historical fixed uses, direct executable environment mappings and corresponding printf publication are supported. Unknown declarations and integrity failures exit 1, unsupported platforms exit 2 and download failures retain curl status.
+
+For GitHub Actions locks pass `--actions-lock PATH --workflow WORKFLOW` and register positive `owner_id` and `repo_id` values in BINDINGS. The installer checks the full component commits and repository identities in the native workflow lock before installation.
+
+## Diagnose and recover
+
+For `E_USAGE` supply valid UTF-8 at the reported argument index. For `E_DISTRIBUTION` inspect the original cause. Check command spelling and option pairs for missing arguments. Stop replacement on digest mismatch and confirm the tag, platform and manifest. For HTTP 401 or 403 check credentials and quota. For 429 wait until the limit resets.
+
+Native adopt and install share a host installation lock. Retry interrupted installation with the same version. Downloads stage under `.chrono-harness/distribution-work/`. Run `chrono-distribution maintain --host-root . --keep-seconds 86400` to remove eligible directories after the window in seconds. Stdout reports the count. Hold a shared lock on the private directory while reading and copy needed originals within the window. Inspect existing destinations and recovery backups before retrying interrupted publication or failed replacement. Confirm ownership of older locks and unregistered directories against the originating operation.
+
+<a id="本地检查产物"></a>
+
+## Retain local check results
+
+Units and aggregate checks publish originals in their own directories. After the judge reads the Verus library and dependency file, successful operations release both. Reports last 24 hours. Preserve relative paths when copying reports and referenced originals outside the checkout and read them back there.
+
+Run `mise run harness-maintain-checks` for one maintenance pass. Expired successful reports are released after reading and delivery obligations end. Later passes reclaim unreferenced originals. Expired files remain on disk until another event or maintenance pass.
+
+## Develop and understand verification
+
+Build with `cargo build --locked --manifest-path crates/distribution/Cargo.toml`. After [setup](.chrono-harness/USAGE.md), run `mise exec -- ./check.sh`. Git changes to release assets or launchers select Verus proofs for identity, independent expectations and launcher models alongside dependency origin checks, native builds and installation cases.
+
+Production and independent Verus roots cover command options, manifest admission, observed asset identities, both launcher sequences, rollback and staging cleanup. Parse arguments positionally and require a fixed prefix and unique lock destination name. Delete only after expiry, lease acquisition, marker ownership checks and a complete inventory. One source defines release launcher argument classes, hash tool precedence, source types and verification order. Git, JSON decoding, POSIX shell, OS locking and renaming, SHA-256 and download commands supply external observations. Native cases and real publication verify their calls and results.
+
+Update behavior, acceptance and prerequisites in the implementation PR. Run `mise exec -- chrono-spec list distribution` in the entry repository to browse the indexed version. See the [authoritative catalog](spec/catalog.json) and [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md).

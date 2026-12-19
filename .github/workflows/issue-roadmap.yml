@@ -11,6 +11,8 @@ on:
     branches: ["dev"]
     paths: [.chrono-harness/release.json, .github/roadmap.cjs, .github/workflows/issue-roadmap.yml]
   workflow_dispatch:
+env:
+  CHRONO_ROADMAP_LANGUAGE: en
 permissions:
   contents: read
   issues: write

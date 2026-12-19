@@ -1660,9 +1660,9 @@ mod native {
                 env!("CARGO_PKG_VERSION")
             )));
         }
-        let command = args
-            .first()
-            .ok_or("expected pack/assemble/adopt/install/maintain")?;
+        const USAGE: &str = "expected pack/assemble/adopt/install/maintain, install-http, install-mise, install-fixed-components, install-component-action, fetch-release or fetch-published\n\
+            See README.md (English) or README.zh-CN.md (简体中文) for arguments and recovery.";
+        let command = args.first().ok_or(USAGE)?;
         let (args, verifier) = match (command.as_str(), args.iter().position(|s| s == "--")) {
             ("fetch-published", Some(end)) => (&args[..end], &args[end + 1..]),
             _ => (args, &[][..]),
@@ -1681,8 +1681,7 @@ mod native {
                 .push(value);
         }
         use asset_identity::ProductCommand;
-        let command = asset_identity::product_command(command)
-            .ok_or("expected pack/assemble/adopt/install/maintain")?;
+        let command = asset_identity::product_command(command).ok_or(USAGE)?;
         for (k, v) in &values {
             if !asset_identity::command_option(&command, k, v.len()) {
                 return Err(format!("unknown/duplicate option: {k}"));
