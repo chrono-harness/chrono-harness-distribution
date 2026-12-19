@@ -1,28 +1,39 @@
-# chrono-harness-distribution 使用说明
+# chrono-harness-distribution operations
 
-组件的用途、开发仓库和示例见 [Chrono Harness 用户与开发者入口](https://github.com/chrono-harness/chrono-harness-main)。
+[简体中文](USAGE.zh-CN.md) · [Product guide](../README.md) · [Contributor guide](../CLAUDE.md) · [Component directory](https://github.com/chrono-harness/chrono-harness-main)
 
-构建发布清单、生成安装器并验证安装。
+Build release manifests, generate installers and verify installed tools. Open day-to-day PRs against `dev`. Stable releases come from `main`.
 
-开发分支为 `dev`。日常 PR 合入开发分支，正式版从 `main` 发布。
+## Set up a checkout
 
-首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。本仓 CI 由 `.chrono-harness/ci/install.sh` 安装登记的检查工具。各分支、标签和 detached HEAD 使用相同规则。
+From the repository root, run
 
-开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。
+```sh
+mise trust
+mise run harness-setup
+```
 
-用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+Repeat setup at the start of a task. It refreshes the root instructions. After success reread [AGENTS.md](../AGENTS.md), the alias of [CLAUDE.md](../CLAUDE.md). On failure inspect the diagnostic and keep the last guide until setup succeeds.
 
-## 本仓验证
+The default `pinned` strategy uses [the mise configuration](../.config/mise/conf.d/chrono-harness.toml). In [template answers](template-answers.yml), `tool_versions` selects `stable`, `preview` or an exact tag per tool. For a temporary switch run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` for the latest preview of each selected organization tool. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup to restore the repository choices. [CI installation](ci/install.sh) installs registered check tools. The same rules apply on branches, tags and detached HEAD.
 
-产品位于 [`crates/distribution`](../crates/distribution)。原生测试位于 [`crates/distribution-tests`](../crates/distribution-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
+<a id="本仓验证"></a>
 
-原生入口使用 Bash 3.0 起提供的 `set -o pipefail`。本地检查在准备固定提交时使用 Git 2.29 起提供的 `fetch --no-write-fetch-head`。检查保留实际工具版本和命令失败诊断。
+## Verify a change
 
-证明操作从固定且已校验的 Verus 发行包安装启动器。Routes 核对包内可执行文件的摘要，证明的输出身份见 [projects.json](projects.json)。
+Run `mise exec -- ./check.sh` from the root. [Product source](../crates/distribution) and [native tests](../crates/distribution-tests) are separate. The native entry uses Bash 3.0 or newer for `set -o pipefail` and Git 2.29 or newer for `fetch --no-write-fetch-head` when preparing fixed commits. Checks retain actual tool versions and failure diagnostics.
 
-原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 本仓现有的 `mise run harness-maintain-checks` 同时执行报告和编译目录的维护。
+Proof operations install the launcher from a pinned, verified Verus release. Routes checks executable digests within that package. [projects.json](projects.json) identifies proof outputs.
 
-要切换项目语言，在干净的工作区运行以下命令选择英文或简体中文。将生成文件和答案一起提交。
+Native checks launch compilation and tests with `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]`. The child reads its private directory from `CHRONO_NATIVE_SCRATCH`. Successful runs can release that directory once readers exit. Failed or interrupted runs retain it for 86400 seconds and longer while leased. Copy any needed diagnostics within the window and verify digests. Run `mise run harness-maintain-checks` to maintain both reports and compilation directories.
+
+## Track a pull request
+
+Run `mise exec -- chrono-pr pr-reminders` for local reminders, then `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` to query GitHub for that PR and exact head.
+
+## Change the project language
+
+In a clean checkout choose English or Simplified Chinese with the pinned Copier version. Commit the generated files and answers together.
 
 ```sh
 uvx --from copier==9.19.1 copier update --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml --skip-answered --ask language

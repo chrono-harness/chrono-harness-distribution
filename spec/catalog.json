@@ -4,17 +4,17 @@
   "requirements": [
     {
       "id": "distribution/verified-tool-install",
-      "title": "从固定发布清单安装工具",
-      "behavior": "分发工具按明确的版本、OS、架构和成员清单选择并校验资产。宿主保存 .chrono-harness/distribution.json 与生成的 install.sh。本地和 CI 经该入口安装后运行同一登记检查。",
+      "title": "Install tools from a pinned release manifest",
+      "behavior": "The distributor selects and verifies assets against an explicit version, OS, architecture and member list. The host stores .chrono-harness/distribution.json and the generated install.sh. Local and CI installations use this entry point before running the same registered check.",
       "acceptance": [
-        "install-mise 直接或委托查询发行页时依次采用 GITHUB_TOKEN、GH_TOKEN、github.com 的 gh 登录。缺少 gh 或未登录仍可匿名安装公开工具。固定离线路径不查询登录。",
-        "从 gh 取得的令牌只用于发行 API 查询，不进入参数、日志、收据或非目标主机。请求失败不重试匿名身份，不替换已有收据。",
-        "首次使用固定版本的 install.sh --host-root H 可安装清单中的工具，重复 --tool NAME 可收窄选择。安装只用系统工具获取并校验安装器和清单，再调用 Rust adopt/install，无需 sudo、编译器或 Python。",
-        "打包核固定干净源提交和树，组合时拒绝不同源码、成员或重复平台。安装校验每份下载的 SHA-256 与长度，全部选中项通过后才替换。",
-        "替换中途失败时尝试回滚并显示原失败及恢复位置。宿主后续安装校验其已登记声明的原字节身份。",
-        "独立 GitHub release 的 mise HTTP pin 在冷安装与暖缓存上都验证平台来源、归属及实际文件 SHA-256。错误来源、摘要及保留目录冲突拒绝安装。",
-        "单个发布资产按 SHA-256 或完整 JSON 核验之后才替换目标。过期发布跳转从规范资产 URL 重试，最多三次，传输或身份错误保留原文件。",
-        "按已发布的仓库、标签和名称取件时，拒绝草稿、缺项、重复项和未完成的上传。经认证下载的资产字节须符合声明长度、可用的传输摘要及调用方的内容验证，成功才替换目标。兼容历史发布中未提供摘要的资产。"
+        "For direct or delegated release pagination, install-mise uses GITHUB_TOKEN, GH_TOKEN, then the gh login for github.com. Public tools remain available anonymously if gh or a login is absent. Pinned offline paths never query the login.",
+        "Tokens obtained from gh go only to release API queries. Keep them out of arguments, logs, receipts and other hosts. Failed requests preserve the receipt and never retry anonymously.",
+        "On first use, a pinned install.sh --host-root H installs the listed tools. Repeat --tool NAME to narrow the selection. Only system tools fetch and verify the installer and manifest before Rust adopt/install runs. No sudo, compiler or Python is needed.",
+        "Packaging checks a pinned, clean source commit and tree. Assembly rejects conflicting sources, member sets or duplicate platforms. Verify the SHA-256 and length of each download before replacing any selected tool.",
+        "On partial replacement failure, attempt rollback and show the original error and recovery location. Subsequent host installs verify the exact registered declaration bytes.",
+        "Verify platform origin, ownership and actual file SHA-256 for independent GitHub release mise HTTP pins on both cold installs and cache hits. Reject unexpected origins, digest mismatches and reserved directory conflicts.",
+        "Replace a single release asset only after matching SHA-256 or the complete JSON. Retry expired redirects from the canonical asset URL up to three times. Keep the old file on transport or identity failures.",
+        "For a published repository, tag and asset name, reject drafts, missing or duplicate assets and unfinished uploads. Replace the target only after authenticated downloads meet the declared length, any available transport digest and the caller’s content checks. Accept historical releases without digests."
       ],
       "requires": []
     }
