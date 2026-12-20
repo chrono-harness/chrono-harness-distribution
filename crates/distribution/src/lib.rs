@@ -153,11 +153,12 @@ mod native {
         Ok(())
     }
     fn asset(a: &Asset) -> Result<()> {
-        name(&a.file)?;
-        if !asset_identity::valid_asset_identity(a.sha256.as_bytes(), a.size) {
-            return Err("invalid asset digest/size".into());
-        }
-        Ok(())
+        asset_identity::admit_asset(a.file.as_bytes(), a.sha256.as_bytes(), a.size).map_err(
+            |error| match error {
+                asset_identity::AssetFault::Name => format!("invalid release name: {:?}", a.file),
+                asset_identity::AssetFault::Identity => "invalid asset digest/size".to_owned(),
+            },
+        )
     }
     fn require_regular_file(path: &Path) -> Result<()> {
         if !fs::metadata(path)
@@ -250,17 +251,11 @@ mod native {
         let installer = asset_identity::installer_name().to_owned();
         for (p, tools) in &r.platforms {
             name(p)?;
-            if asset_identity::platform_available(tools, &installer) {
-                return Err("release has no installer".into());
-            }
-            let names: Vec<_> = tools.keys().collect();
-            if let Some(first) = &members {
-                if !asset_identity::same_platform_members(first, &names) {
-                    return Err("platform release members differ".into());
-                }
-            } else {
-                members = Some(names);
-            }
+            members = Some(asset_identity::check_members(
+                asset_identity::platform_available(tools, &installer),
+                members,
+                tools.keys().collect(),
+            )?);
             for (n, a) in tools {
                 name(n)?;
                 asset(a)?;

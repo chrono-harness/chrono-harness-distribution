@@ -31,6 +31,58 @@ mod cli;
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn exact_channel_tags_require_complete_version_and_suffix_parts() {
+    use chrono_distribution::mise_install::exact_tag;
+    for tag in ["v0.0.0", "v01.2.3", "v1.23.405-rc-1.2", "v1.2.3--"] {
+        assert!(exact_tag(tag.as_bytes()), "{tag}");
+    }
+    for tag in [
+        "",
+        "v",
+        "1.2.3",
+        "V1.2.3",
+        "v.2.3",
+        "v1..3",
+        "v1.2.",
+        "v1.2",
+        "v1.2.3.4",
+        "v1.2.3-",
+        "v1.2.3-a.",
+        "v1.2.3-a..b",
+        "v1.2.3-.rc",
+        "v1.2.3+build",
+        "v1.2.3-a_b",
+    ] {
+        assert!(!exact_tag(tag.as_bytes()), "{tag}");
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn manifest_checks_reject_the_first_invalid_field() {
+    use policy::{AssetFault, admit_asset, check_members};
+    assert!(matches!(admit_asset(b"..", b"", 0), Err(AssetFault::Name)));
+    assert!(matches!(
+        admit_asset(b"tool", b"", 1),
+        Err(AssetFault::Identity)
+    ));
+    assert!(admit_asset(b"tool", &[b'a'; 64], 1).is_ok());
+    let a = "a".to_string();
+    let b = "b".to_string();
+    let prior = check_members(false, None, vec![&a]).unwrap();
+    assert_eq!(
+        check_members(true, Some(prior.clone()), vec![&b]),
+        Err("release has no installer")
+    );
+    assert_eq!(
+        check_members(false, Some(prior.clone()), vec![&b]),
+        Err("platform release members differ")
+    );
+    assert_eq!(check_members(false, Some(prior), vec![&a]), Ok(vec![&a]));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn maintenance_respects_the_gate_and_only_counts_removals() {
     use policy::{count_stage, maintain_gate};
     let skip = |_: u8| -> Result<usize, u8> { panic!("no acquired gate") };

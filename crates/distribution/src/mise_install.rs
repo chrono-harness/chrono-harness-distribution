@@ -14,6 +14,70 @@ use super::{
 use crate::asset_identity::{valid_hex as component_hex, valid_name as component_name};
 
 verus! {
+/// The first three components are decimal. The fourth state admits
+/// dot-separated, nonempty prerelease components, including internal hyphens.
+pub open spec fn tag_step(state: Option<(u8,bool)>, b: u8) -> Option<(u8,bool)> {
+    match state {
+        None => None,
+        Some((part,filled)) =>
+            if 48 <= b <= 57 || part == 3 && (65 <= b <= 90 || 97 <= b <= 122 || b == 45) {
+                Some((part,true))
+            } else if filled && b == 46 && part < 2 {
+                Some(((part + 1) as u8,false))
+            } else if filled && (part == 2 && b == 45 || part == 3 && b == 46) {
+                Some((3u8,false))
+            } else { None },
+    }
+}
+
+pub open spec fn tag_prefix(bytes: Seq<u8>) -> Option<(u8,bool)>
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 { None }
+    else if bytes.len() == 1 {
+        if bytes[0] == 118 { Some((0u8,false)) } else { None }
+    } else {
+        tag_step(tag_prefix(bytes.drop_last()),bytes.last())
+    }
+}
+
+pub fn exact_tag(value: &[u8]) -> (valid: bool)
+    ensures valid == (tag_prefix(value@) == Some((2u8,true)) || tag_prefix(value@) == Some((3u8,true))),
+{
+    if value.is_empty() { return false; }
+    let mut i = 1usize;
+    let mut state = if value[0] == 118 { Some((0u8,false)) } else { None };
+    while i < value.len()
+        invariant 1 <= i <= value.len(), state == tag_prefix(value@.take(i as int)),
+        decreases value.len() - i,
+    {
+        let b = value[i];
+        proof {
+            let next = value@.take(i + 1);
+            assert(next.drop_last() =~= value@.take(i as int));
+            assert(next.last() == b);
+            assert(tag_prefix(next) == tag_step(state,b));
+        }
+        state = match state {
+            None => None,
+            Some((part,filled)) => {
+                let digit = 48 <= b && b <= 57;
+                let letter = (65 <= b && b <= 90) || (97 <= b && b <= 122);
+                if digit || part == 3 && (letter || b == 45) {
+                    Some((part,true))
+                } else if filled && b == 46 && part < 2 {
+                    Some((part + 1,false))
+                } else if filled && (part == 2 && b == 45 || part == 3 && b == 46) {
+                    Some((3,false))
+                } else { None }
+            }
+        };
+        i += 1;
+    }
+    assert(value@.take(i as int) =~= value@);
+    matches!(state, Some((2,true)) | Some((3,true)))
+}
+
 pub struct InstallRequest<'a> {
     pub host: &'a str,
     pub request_root: &'a str,
@@ -515,30 +579,11 @@ mod native {
             }
             return fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.");
         }
-        if exact_tag(value) {
+        if super::exact_tag(value.as_bytes()) {
             Ok(())
         } else {
             fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.")
         }
-    }
-
-    fn exact_tag(value: &str) -> bool {
-        let Some(named) = value.strip_prefix('v') else {
-            return false;
-        };
-        let (version, suffix) = named
-            .split_once('-')
-            .map_or((named, None), |(v, s)| (v, Some(s)));
-        let parts: Vec<_> = version.split('.').collect();
-        let valid_version = parts.len() == 3
-            && parts
-                .iter()
-                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        let valid_suffix = suffix.is_none_or(|s| {
-            s.split('.')
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        });
-        valid_version && valid_suffix
     }
 
     fn local_recipe(settings: &toml::Value, key: &str, tool: &Tool) -> bool {
@@ -1626,7 +1671,7 @@ mod native {
                         if super::may_reuse_exact(
                             self.channel.is_some(),
                             self.plan.selection == Selection::MiseOverlay,
-                            exact_tag(&selector),
+                            super::exact_tag(selector.as_bytes()),
                         ) && local
                             .get_or_init(|| {
                                 fs::read_to_string(&pins)

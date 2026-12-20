@@ -816,6 +816,48 @@ pub fn valid_asset_identity(digest: &[u8], size: u64) -> (valid: bool)
     size > 0 && valid_hex(digest, 64)
 }
 
+pub enum AssetFault { Name, Identity }
+
+/// An invalid name is reported before the declared payload is inspected.
+pub fn admit_asset(file: &[u8], digest: &[u8], size: u64) -> (result: Result<(),AssetFault>)
+    ensures ({
+        let identity = size > 0 && digest.len() == 64
+            && forall|i: int| 0 <= i < digest.len() ==> hex_digit(#[trigger] digest[i]);
+        if !release_name(file@) { result == Err::<(),AssetFault>(AssetFault::Name) }
+        else if !identity { result == Err::<(),AssetFault>(AssetFault::Identity) }
+        else { result == Ok::<(),AssetFault>(()) }
+    }),
+{
+    if !valid_name(file) { return Err(AssetFault::Name); }
+    if !valid_asset_identity(digest, size) { return Err(AssetFault::Identity); }
+    Ok(())
+}
+
+/// The first platform fixes the ordered member list for the rest of this manifest.
+pub fn check_members<'a>(missing: bool, prior: Option<Vec<&'a String>>, names: Vec<&'a String>)
+    -> (result: Result<Vec<&'a String>, &'static str>)
+    ensures if missing {
+        result matches Err(e) && e@ == "release has no installer"@
+    } else {
+        match prior {
+            None => result == Ok::<Vec<&String>,&str>(names),
+            Some(first) => if first.len() == names.len()
+                && (forall|i:int| 0 <= i < first.len() ==> (#[trigger] first[i])@ == names[i]@)
+            { result == Ok::<Vec<&String>,&str>(first) }
+            else { result matches Err(e) && e@ == "platform release members differ"@ },
+        }
+    },
+{
+    if missing { return Err("release has no installer"); }
+    match prior {
+        Some(first) => {
+            if !same_platform_members(&first, &names) { return Err("platform release members differ"); }
+            Ok(first)
+        }
+        None => Ok(names),
+    }
+}
+
 /// Compare the declared asset with the digest and byte count from the same read.
 pub fn matches_observed_asset(
     declared_digest: &String, declared_size: u64, observed_digest: &String, observed_size: u64,
