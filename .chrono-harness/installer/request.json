@@ -83,7 +83,7 @@
     {
       "command": "chrono-judge-workflow",
       "repository": "chrono-harness/chrono-harness-judge-workflow",
-      "selector": "v0.1.16"
+      "selector": "v0.1.21"
     },
     {
       "command": "chrono-pr",
