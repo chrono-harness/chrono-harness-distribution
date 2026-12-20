@@ -34,6 +34,19 @@
     "evidence": ".chrono-harness/state/integration.json"
   },
   "retirements": [],
-  "migrations": [],
+  "migrations": [
+    {
+      "from_version": 4,
+      "to_version": 5,
+      "mappings": [],
+      "reason": "Keep tool locations and feature requirements. Observe the selected programs during execution."
+    },
+    {
+      "from_version": 1,
+      "to_version": 2,
+      "mappings": [],
+      "reason": "Keep judge identifiers and commands. Verify each executed image from the current run."
+    }
+  ],
   "historical_profiles": []
 }
