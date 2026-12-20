@@ -60,9 +60,9 @@ pub fn install_declaration(schema: &str, members: usize, installers: usize) -> (
     ensures ok == (schema@ == "chrono-install/v1"@ && members > 0 && installers > 0),
 { same_text(schema, "chrono-install/v1") && members > 0 && installers > 0 }
 
-pub fn absent_output(inputs: usize, output_present: bool) -> (ok: bool)
-    ensures ok == (inputs > 0 && !output_present),
-{ inputs > 0 && !output_present }
+pub fn absent_output(inputs: usize, exists: bool) -> (ok: bool)
+    ensures ok == (inputs > 0 && !exists),
+{ inputs > 0 && !exists }
 
 pub fn available_asset(file: &str, expected: &str, first: bool) -> (ok: bool)
     ensures ok == (file@ == expected@ && first),
