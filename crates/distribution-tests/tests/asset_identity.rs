@@ -29,6 +29,33 @@ use policy::cli;
 #[path = "../../distribution/src/main.rs"]
 mod cli;
 
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn dispatch_preserves_the_handler_and_exact_arguments() {
+    let call = |words: &[String]| {
+        cli::dispatch(
+            words,
+            |tail| (0, tail.to_vec()),
+            |tail| (1, tail.to_vec()),
+            |tail| (2, tail.to_vec()),
+            |tail| (3, tail.to_vec()),
+            |all| (4, all.to_vec()),
+        )
+    };
+    assert_eq!(call(&[]), (4, Vec::new()));
+    for (name, handler) in [
+        ("install-fixed-components", 0),
+        ("install-component-action", 1),
+        ("launch-release-v1", 2),
+        ("install-mise", 3),
+    ] {
+        let args = [name.to_string(), "--".to_string(), "a b".to_string()];
+        assert_eq!(call(&args), (handler, args[1..].to_vec()));
+        let similar = [format!("{name}x")];
+        assert_eq!(call(&similar), (4, similar.to_vec()));
+    }
+}
+
 verus! {
 fn deployed_release() -> &'static str {
     include_str!("../../../.github/workflows/release.yml")
@@ -542,6 +569,20 @@ fn locked_installer_requires_the_selected_platform_and_exact_asset() {
     expect(matches!(admit_install_platform(&version, &version, renamed, observed), Err(InstallError::Installer)));
     expect(matches!(admit_install_platform(&version, &version, changed, observed), Err(InstallError::Installer)));
     expect(matches!(admit_install_platform(&version, &version, resized, observed), Err(InstallError::Installer)));
+}
+
+#[cfg(verus_keep_ghost)]
+fn launch_only_forwards_the_tail(words: &[String])
+    requires words.len() > 0, words@[0]@ == "launch-release-v1"@,
+{
+    let result = cli::dispatch(words,
+        |_: &[String]| 0usize,
+        |_: &[String]| 0usize,
+        |tail: &[String]| -> (n:usize) ensures n == tail@.len() { tail.len() },
+        |_: &[String]| 0usize,
+        |_: &[String]| 0usize,
+    );
+    assert(result == words@.len() - 1);
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

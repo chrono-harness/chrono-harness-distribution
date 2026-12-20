@@ -19,6 +19,40 @@ pub fn argument<T, E>(index: usize, decoded: Result<T, E>) -> (out: Result<Optio
     }
 }
 
+/// Special commands consume the command name. Ordinary commands keep the whole argv.
+pub fn dispatch<'a,T,F,A,L,M,D>(
+    args: &'a [String], fixed: F, action: A, launch: L, mise: M, ordinary: D,
+) -> (out: T)
+    where F: FnOnce(&'a [String]) -> T, A: FnOnce(&'a [String]) -> T,
+        L: FnOnce(&'a [String]) -> T, M: FnOnce(&'a [String]) -> T, D: FnOnce(&'a [String]) -> T,
+    requires
+        forall|a: &'a [String]| fixed.requires((a,)) && action.requires((a,))
+            && launch.requires((a,)) && mise.requires((a,)) && ordinary.requires((a,)),
+    ensures
+        if args@.len() > 0 && args@[0]@ == "install-fixed-components"@ {
+            exists|tail: &'a [String]| tail@ == args@.drop_first() && fixed.ensures((tail,), out)
+        }
+        else if args@.len() > 0 && args@[0]@ == "install-component-action"@ {
+            exists|tail: &'a [String]| tail@ == args@.drop_first() && action.ensures((tail,), out)
+        }
+        else if args@.len() > 0 && args@[0]@ == "launch-release-v1"@ {
+            exists|tail: &'a [String]| tail@ == args@.drop_first() && launch.ensures((tail,), out)
+        }
+        else if args@.len() > 0 && args@[0]@ == "install-mise"@ {
+            exists|tail: &'a [String]| tail@ == args@.drop_first() && mise.ensures((tail,), out)
+        }
+        else { ordinary.ensures((args,), out) },
+{
+    if args.len() == 0 { return ordinary(args); }
+    let name = args[0].as_str();
+    let (_, tail) = args.split_at(1);
+    if name == "install-fixed-components" { fixed(tail) }
+    else if name == "install-component-action" { action(tail) }
+    else if name == "launch-release-v1" { launch(tail) }
+    else if name == "install-mise" { mise(tail) }
+    else { ordinary(args) }
+}
+
 pub enum OutputStep<R, E> { Write(R, Result<(), E>), Flush(Result<(), E>) }
 
 pub trait ReportOutput<R, E> {
@@ -73,9 +107,11 @@ mod native {
     use std::io::{self, Write};
 
     impl ReportOutput<Value, String> for io::StdoutLock<'_> {
+        // verus-boundary 52562ae1fe9fe70406c070e98805590f3cd02f2ec4a05c4143995eb5d5ae2284 Serialize the report into the locked OS stdout stream and surface its write error.
         fn write(&mut self, report: Value) -> Result<(), String> {
             writeln!(self, "{report}").map_err(|e| e.to_string())
         }
+        // verus-boundary ec8ccef06cfb907896f18b6721e0deb78425bac471e1b3cf4144920d7db08e2f Flush the same stdout lock and translate the operating system error to text.
         fn flush(&mut self) -> Result<(), String> {
             Write::flush(self).map_err(|e| e.to_string())
         }
@@ -87,49 +123,36 @@ mod native {
     #[cfg_attr(target_os = "linux", unsafe(link_section = ".chrono_launch"))]
     static RELEASE_COMMAND: [u8; 17] = *b"launch-release-v1";
 
+    // verus-boundary 581ed1b6407336f0f76a10b0b75e6c706a16c6b5670cf706ea8a7019b69fb84b Decode argv and bind dispatch to the four installation interfaces and ordinary JSON output. argument and publish govern decoding and stdout errors.
     pub(super) fn run() -> Result<(), Failure<String>> {
-        let mut args = Vec::new();
-        for (index, raw) in std::env::args_os().enumerate() {
-            if let Some(text) = argument(index, raw.into_string()).map_err(Failure::Argument)? {
-                args.push(text);
-            }
-        }
-        if args
-            .first()
-            .is_some_and(|op| op == "install-fixed-components")
-        {
-            return chrono_distribution::mise_install::run_fixed_components(&args[1..])
-                .map_err(|e| Failure::Install(e.status, e.message));
-        }
-        if args
-            .first()
-            .is_some_and(|operation| operation == "install-component-action")
-        {
-            return chrono_distribution::mise_install::run_action(&args[1..])
-                .map_err(|e| Failure::Install(e.status, e.message));
-        }
-        if args
-            .first()
-            .is_some_and(|op| op.as_bytes() == &RELEASE_COMMAND)
-        {
-            return chrono_distribution::launch_release(&args[1..], |report| {
-                publish(Ok(report), &mut io::stdout().lock())
-            })
-            .map_err(|(code, message)| Failure::Install(code, message));
-        }
-        if args
-            .first()
-            .is_some_and(|operation| operation == "install-mise")
-        {
-            return chrono_distribution::mise_install::run(&args[1..])
-                .map_err(|e| Failure::Install(e.status, e.message));
-        }
-        publish(chrono_distribution::run(&args), &mut io::stdout().lock())
-            .map_err(Failure::Distribution)
+        let args = std::env::args_os()
+            .enumerate()
+            .filter_map(|(index, raw)| argument(index, raw.into_string()).transpose())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Failure::Argument)?;
+        let install =
+            |e: chrono_distribution::mise_install::Failure| Failure::Install(e.status, e.message);
+        super::dispatch(
+            &args,
+            |tail| chrono_distribution::mise_install::run_fixed_components(tail).map_err(install),
+            |tail| chrono_distribution::mise_install::run_action(tail).map_err(install),
+            |tail| {
+                chrono_distribution::launch_release(tail, |report| {
+                    publish(Ok(report), &mut io::stdout().lock())
+                })
+                .map_err(|(code, message)| Failure::Install(code, message))
+            },
+            |tail| chrono_distribution::mise_install::run(tail).map_err(install),
+            |words| {
+                publish(chrono_distribution::run(words), &mut io::stdout().lock())
+                    .map_err(Failure::Distribution)
+            },
+        )
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5d305f6abaff3fbc477bd6412cf2187d42a0dd6e7d93f47fef9d7e96d55db3b0 Print the diagnostic supplied by terminal to stderr and convert its exact status to the OS exit type.
 fn main() -> std::process::ExitCode {
     let (code, failure) = terminal(native::run());
     match failure {
