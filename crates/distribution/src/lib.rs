@@ -1159,13 +1159,13 @@ mod native {
                 steps.replace("    adopt_manifest", &dispatch)
             }
         };
-        let rendered = asset_identity::launcher_template()
+        let rendered = asset_identity::LAUNCHER_TEMPLATE
             .replace(
                 "@LEGACY_COMMANDS@",
                 if protocol == ReleaseProtocol::Native {
                     ""
                 } else {
-                    asset_identity::legacy_launcher_commands()
+                    asset_identity::LEGACY_LAUNCHER_COMMANDS
                 },
             )
             .replace("@WORDS@", &launcher_word_cases())

@@ -31,6 +31,27 @@ mod cli;
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn process_exits_and_registry_failures_keep_their_origin() {
+    use chrono_distribution::mise_install::{process_code, require_registered, result_status};
+    assert_eq!(process_code(Some(17), Some(9)), 17);
+    assert_eq!(process_code(None, Some(9)), 137);
+    assert_eq!(process_code(None, None), 129);
+    assert_eq!(process_code(Some(256), None), 1);
+    assert_eq!(process_code(None, Some(i32::MAX)), 1);
+    assert!(result_status(false, 0).is_ok());
+    assert_eq!(result_status(true, 0).unwrap_err().status, 1);
+    assert_eq!(result_status(false, 9).unwrap_err().status, 9);
+    let empty = require_registered(vec![]).unwrap_err();
+    assert_eq!(empty.status, 4);
+    assert!(empty.message.is_none());
+    assert_eq!(
+        require_registered(vec!["a".into(), "b".into()]).unwrap(),
+        ["a", "b"]
+    );
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn exact_channel_tags_require_complete_version_and_suffix_parts() {
     use chrono_distribution::mise_install::exact_tag;
     for tag in ["v0.0.0", "v01.2.3", "v1.23.405-rc-1.2", "v1.2.3--"] {

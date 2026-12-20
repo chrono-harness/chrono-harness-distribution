@@ -60,9 +60,9 @@ pub fn install_declaration(schema: &str, members: usize, installers: usize) -> (
     ensures ok == (schema@ == "chrono-install/v1"@ && members > 0 && installers > 0),
 { same_text(schema, "chrono-install/v1") && members > 0 && installers > 0 }
 
-pub fn absent_output(inputs: usize, exists: bool) -> (ok: bool)
-    ensures ok == (inputs > 0 && !exists),
-{ inputs > 0 && !exists }
+pub fn absent_output(inputs: usize, output_present: bool) -> (ok: bool)
+    ensures ok == (inputs > 0 && !output_present),
+{ inputs > 0 && !output_present }
 
 pub fn available_asset(file: &str, expected: &str, first: bool) -> (ok: bool)
     ensures ok == (file@ == expected@ && first),
@@ -101,13 +101,10 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
     true
 }
 
-pub fn launcher_template() -> &'static str {
-    include_str!("../../../assets/distribution/bootstrap.sh")
-}
+pub const LAUNCHER_TEMPLATE: &'static str = include_str!("../../../assets/distribution/bootstrap.sh");
 
 /// Emit this body only where the published legacy invocation must be preserved.
-pub fn legacy_launcher_commands() -> &'static str {
-    r##"adopt_manifest() {
+pub const LEGACY_LAUNCHER_COMMANDS: &'static str = r##"adopt_manifest() {
     fetch release.json "$bootstrap_tmp/release.json"
     verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
     set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
@@ -123,8 +120,7 @@ pub fn legacy_launcher_commands() -> &'static str {
 
 install_tools() {
     "$installer" install --host-root "$host_root"
-}"##
-}
+}"##;
 
 /// The six accepted uname results map to four release platform keys.
 pub fn launcher_platform(os: &str, arch: &str) -> (platform: Option<&'static str>)

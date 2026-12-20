@@ -78,6 +78,50 @@ pub fn exact_tag(value: &[u8]) -> (valid: bool)
     matches!(state, Some((2,true)) | Some((3,true)))
 }
 
+#[derive(Debug)]
+pub struct Failure {
+    pub status: u8,
+    pub message: Option<String>,
+}
+
+pub fn diagnostic(message: String) -> (out: Failure)
+    ensures out.status == 1, out.message == Some(message),
+{
+    Failure { status: 1, message: Some(message) }
+}
+
+pub fn require_registered(names: Vec<String>) -> (out: Result<Vec<String>,Failure>)
+    ensures if names.len() == 0 {
+        out matches Err(e) && e.status == 4 && e.message is None
+    } else { out == Ok::<Vec<String>,Failure>(names) },
+{
+    if names.is_empty() { Err(Failure {status: 4, message: None}) } else { Ok(names) }
+}
+
+pub fn result_status(interrupted: bool, status: u8) -> (out: Result<(),Failure>)
+    ensures if !interrupted && status == 0 { out == Ok::<(),Failure>(()) }
+        else { out matches Err(e) && e.message is None && e.status == if interrupted {1u8} else {status} },
+{
+    let status = interrupted_status(interrupted, status);
+    if status == 0 { Ok(()) } else { Err(Failure {status, message: None}) }
+}
+
+pub fn process_code(code: Option<i32>, signal: Option<i32>) -> (out: u8)
+    ensures ({
+        let raw = match code {
+            Some(value) => value as int,
+            None => 128 + match signal { Some(s) => s as int, None => 1int },
+        };
+        out == if 0 <= raw <= 255 { raw as u8 } else { 1u8 }
+    }),
+{
+    let raw = match code {
+        Some(value) => value as i64,
+        None => 128i64 + match signal { Some(s) => s as i64, None => 1i64 },
+    };
+    if raw < 0 || raw > 255 { 1 } else { raw as u8 }
+}
+
 pub struct InstallRequest<'a> {
     pub host: &'a str,
     pub request_root: &'a str,
@@ -374,11 +418,14 @@ pub fn admitted_target(link: bool, present: bool, expected: bool) -> (allowed: b
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use native::{Failure, run, run_action, run_fixed_components};
+pub use native::{run, run_action, run_fixed_components};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{Recipe, Step, admitted_target, recipe, registered_prefix, steps};
+    use super::{
+        Failure, Recipe, Step, admitted_target, recipe, registered_prefix, require_registered,
+        steps,
+    };
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
@@ -394,19 +441,11 @@ mod native {
     };
     use tempfile::TempDir;
 
-    #[derive(Debug)]
-    pub struct Failure {
-        pub status: u8,
-        pub message: Option<String>,
-    }
     type Result<T> = std::result::Result<T, Failure>;
 
     impl From<String> for Failure {
         fn from(message: String) -> Self {
-            Self {
-                status: 1,
-                message: Some(message),
-            }
+            super::diagnostic(message)
         }
     }
     impl From<io::Error> for Failure {
@@ -773,16 +812,6 @@ mod native {
         Ok(names)
     }
 
-    fn require_registered(names: Vec<String>) -> Result<Vec<String>> {
-        if names.is_empty() {
-            return Err(Failure {
-                status: 4,
-                message: None,
-            });
-        }
-        Ok(names)
-    }
-
     fn native_registry(root: &Path, registry: &str, platform: &str) -> Result<(String, String)> {
         let source = fs::read_to_string(root.join(registry))?;
         let selector: serde_json::Value =
@@ -972,23 +1001,11 @@ mod native {
     }
 
     fn command_status(status: u8) -> Result<()> {
-        let code = super::interrupted_status(take_interrupt(), status);
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(Failure {
-                status: code,
-                message: None,
-            })
-        }
+        super::result_status(take_interrupt(), status)
     }
 
     fn child_status(output: &std::process::Output) -> u8 {
-        let code = output
-            .status
-            .code()
-            .unwrap_or_else(|| 128 + output.status.signal().unwrap_or(1));
-        u8::try_from(code).unwrap_or(1)
+        super::process_code(output.status.code(), output.status.signal())
     }
 
     fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {

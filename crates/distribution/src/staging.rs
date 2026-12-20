@@ -107,10 +107,10 @@ pub fn stage_file(name: &[u8], regular: bool) -> (remove: bool)
         || numbered_member(name, "payload-".as_bytes()))
 }
 
-pub fn compare_adoption(exists: bool, replace: bool) -> (compare: bool)
-    ensures compare == (exists && !replace),
+pub fn compare_adoption(prior_present: bool, replace: bool) -> (compare: bool)
+    ensures compare == (prior_present && !replace),
 {
-    exists && !replace
+    prior_present && !replace
 }
 
 pub fn same_adoption_contents(previous: &[u8], candidate: &[u8]) -> (same: bool)

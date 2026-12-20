@@ -43,7 +43,7 @@ mod runtime {
         {
             return Err("unregistered launcher template".into());
         }
-        let legacy = chrono_distribution::asset_identity::legacy_launcher_commands();
+        let legacy = chrono_distribution::asset_identity::LEGACY_LAUNCHER_COMMANDS;
         if domain["legacy_sha256"].as_str()
             != Some(hex::encode(Sha256::digest(legacy.as_bytes())).as_str())
         {
