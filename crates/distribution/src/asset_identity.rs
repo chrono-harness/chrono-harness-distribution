@@ -183,6 +183,73 @@ pub fn launcher_steps(bound_lock: bool) -> (steps: [&'static str; 3])
     else { ["prepare_installer", "adopt_manifest", "install_tools"] }
 }
 
+pub fn http_platform(os:&str, arch:&str) -> (out:Option<(&'static str,&'static str)>)
+    ensures out == if os@ == "linux"@ && arch@ == "x86_64"@ { Some(("linux-x64","linux-x86_64")) }
+        else if os@ == "linux"@ && arch@ == "aarch64"@ { Some(("linux-arm64","linux-aarch64")) }
+        else if os@ == "macos"@ && arch@ == "aarch64"@ { Some(("macos-arm64","macos-aarch64")) }
+        else if os@ == "macos"@ && arch@ == "x86_64"@ { Some(("macos-x64","macos-x86_64")) }
+        else { None },
+{
+    proof {reveal_strlit("linux");reveal_strlit("macos");reveal_strlit("aarch64");reveal_strlit("x86_64");}
+    if os == "linux" && arch == "x86_64" {Some(("linux-x64","linux-x86_64"))}
+    else if os == "linux" && arch == "aarch64" {Some(("linux-arm64","linux-aarch64"))}
+    else if os == "macos" && arch == "aarch64" {Some(("macos-arm64","macos-aarch64"))}
+    else if os == "macos" && arch == "x86_64" {Some(("macos-x64","macos-x86_64"))}
+    else {None}
+}
+
+pub fn destination_file(present:bool, regular:bool) -> (ok:bool)
+    ensures ok == (!present || regular),
+{ !present || regular }
+
+pub fn installed_identity(before:(u64,u64), after:(u64,u64), expected:&str, observed:&str) -> (ok:bool)
+    ensures ok == (before == after && expected@ == observed@),
+{ before.0 == after.0 && before.1 == after.1 && expected == observed }
+
+pub fn exact_pin(version:Option<&str>, expected:&str) -> (ok:bool)
+    ensures ok == (version matches Some(v) && v@ == expected@),
+{ match version {Some(v) => v == expected, None => false} }
+
+pub fn overlap(inside:bool, contains:bool) -> (conflict:bool)
+    ensures conflict == (inside || contains),
+{ inside || contains }
+
+pub fn missing_path(link:bool, parent:bool, name:bool) -> (error:Option<&'static str>)
+    ensures error == if link { Some("unresolvable symbolic link") } else if !parent { Some("invalid installation root") }
+        else if !name { Some("invalid installation component") } else { None },
+{
+    if link { Some("unresolvable symbolic link") } else if !parent { Some("invalid installation root") }
+    else if !name { Some("invalid installation component") } else { None }
+}
+
+pub fn handoff(kind:&str) -> (choice:SourceMode)
+    ensures choice == if kind@ == "directory"@ { SourceMode::Directory }
+        else if kind@ == "https"@ {SourceMode::Https} else {SourceMode::Invalid},
+{
+    if kind == "directory" {SourceMode::Directory}
+    else if kind == "https" {SourceMode::Https} else {SourceMode::Invalid}
+}
+
+pub fn verifier_separator(words:&[String]) -> (stop:Option<usize>)
+    ensures match stop {
+        Some(n) => 0 < n < words.len() && words[0]@ == "fetch-published"@ && words[n as int]@ == "--"@
+            && forall|j:int| 1 <= j < n ==> #[trigger] words[j]@ != "--"@,
+        None => words.len() == 0 || words[0]@ != "fetch-published"@
+            || forall|j:int| 1 <= j < words.len() ==> #[trigger] words[j]@ != "--"@,
+    },
+{
+    if words.is_empty() || words[0].as_str() != "fetch-published" {return None;}
+    let mut i = 1usize;
+    while i < words.len()
+        invariant 1 <= i <= words.len(), words[0]@ == "fetch-published"@, forall|j:int| 1 <= j < i ==> #[trigger] words[j]@ != "--"@,
+        decreases words.len()-i,
+    {
+        if words[i].as_str() == "--" {return Some(i);}
+        i += 1;
+    }
+    None
+}
+
 pub enum SourceMode { Directory, Https, Invalid }
 pub fn source_mode(directory: bool, url: bool, curl: bool) -> (choice: SourceMode)
     ensures (choice is Directory) == (directory && !url && !curl),
@@ -435,6 +502,96 @@ pub fn retry_expired_redirect(exit: i32, http: &str, attempt: u8) -> (retry: boo
     exit == 22 && same_text(http, "618") && 1 <= attempt && attempt < 3
 }
 
+pub enum Download { Done, Retry, Fail }
+
+/// A request reports curl's outcome. Only a 618 redirect on an earlier
+/// attempt may cause another request, always with cache bypass enabled.
+pub trait Transport<E> {
+    spec fn requests(&self) -> Seq<(u8, bool, Result<(),(E,i32,String)>)>;
+    fn request(&mut self, attempt:u8, refresh:bool) -> (out:Result<(),(E,i32,String)>)
+        requires 1 <= attempt <= 3, refresh == (attempt > 1),
+        ensures final(self).requests() == old(self).requests().push((attempt, refresh, out));
+}
+
+pub open spec fn retried<E>(row:(u8,bool,Result<(),(E,i32,String)>), number:int) -> bool {
+    row.0 == number && row.1 == (number > 1) && (row.2 matches Err((_,code,http)) && code == 22 && http@ == "618"@)
+}
+
+pub fn download_attempts<E,T:Transport<E>>(io:&mut T) -> (out:Result<(),E>)
+    ensures ({
+        let start = old(io).requests().len() as int;
+        let log = final(io).requests();
+        let count = log.len() - start;
+        &&& log.take(start) == old(io).requests()
+        &&& 1 <= count <= 3
+        &&& forall|i:int| 0 <= i < count-1 ==> retried(#[trigger] log[start+i],i+1)
+        &&& log.last().0 == count
+        &&& log.last().1 == (count > 1)
+        &&& match log.last().2 {
+            Ok(()) => out == Ok::<(),E>(()),
+            Err((error,code,http)) => out == Err::<(),E>(error) && (count == 3 || code != 22 || http@ != "618"@),
+        }
+    }),
+{
+    let ghost start = io.requests().len() as int;
+    let mut attempt = 1u8;
+    loop
+        invariant start == old(io).requests().len(), 1 <= attempt <= 3, io.requests().len() == start + attempt - 1,
+            io.requests().take(start) == old(io).requests(),
+            forall|i:int| 0 <= i < attempt-1 ==> retried(#[trigger] io.requests()[start+i],i+1),
+        decreases 4 - attempt,
+    {
+        let ghost prior = io.requests();
+        let response = io.request(attempt,attempt > 1);
+        assert(io.requests().take(start) =~= prior.take(start));
+        assert(forall|i:int| 0 <= i < attempt-1 ==> retried(#[trigger] io.requests()[start+i],i+1));
+        match response {
+            Ok(()) => return Ok(()),
+            Err((error,code,http)) => {
+                if !matches!(download_result(false,code,http.as_str(),attempt),Download::Retry) { return Err(error); }
+                assert(retried(io.requests().last(),attempt as int));
+                attempt += 1;
+            }
+        }
+    }
+}
+
+pub fn download_result(success: bool, code: i32, http: &str, attempt: u8) -> (out: Download)
+    ensures (out is Done) == success,
+        (out is Retry) == (!success && code == 22 && http@ == "618"@ && 1 <= attempt < 3),
+        (out is Fail) == (!success && !(code == 22 && http@ == "618"@ && 1 <= attempt < 3)),
+{
+    if success { Download::Done }
+    else if retry_expired_redirect(code,http,attempt) { Download::Retry }
+    else { Download::Fail }
+}
+
+pub enum Expected<'a,D> { Hash(&'a str), Document(D) }
+
+pub fn expectation<'a>(hash: Option<&'a str>, path: Option<&'a str>) -> (out: Option<Expected<'a,&'a str>>)
+    ensures match (hash,path) {
+        (Some(h),None) => if h.spec_bytes().len() == 64
+            && (forall|i:int| 0 <= i < 64 ==> hex_digit(#[trigger] h.spec_bytes()[i]))
+            { out == Some(Expected::<&str>::Hash(h)) } else { out is None },
+        (None,Some(p)) => out == Some(Expected::Document(p)),
+        _ => out is None,
+    },
+{
+    match (hash,path) {
+        (Some(h),None) if valid_hex(h.as_bytes(),64) => Some(Expected::Hash(h)),
+        (None,Some(p)) => Some(Expected::Document(p)),
+        _ => None,
+    }
+}
+
+pub fn published_tag(draft: bool, actual:&str, requested:&str) -> (found:bool)
+    ensures found == (!draft && actual@ == requested@),
+{ !draft && same_text(actual,requested) }
+
+pub fn unique_upload(duplicate: bool, state: &str) -> (ok:bool)
+    ensures ok == (!duplicate && state@ == "uploaded"@),
+{ !duplicate && same_text(state,"uploaded") }
+
 /// Only the pinned platform URL and a destination owned exclusively by the component are eligible.
 pub fn managed_member(member: bool, reserved: bool, pinned: &str, expected: &str) -> (accept: bool)
     ensures accept == (member && !reserved && pinned@ == expected@),
@@ -455,6 +612,27 @@ pub fn cleanup_entry(marker: bool, regular: bool, name: &[u8]) -> (action: Clean
     if marker { CleanupEntry::Marker }
     else if stage_file(name,regular) { CleanupEntry::Remove }
     else { CleanupEntry::Preserve }
+}
+
+/// Only a marker observed as our gate may be unlinked.
+pub fn clear_marker<E,F>(owned: bool, unlink: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(),E>,
+    requires unlink.requires(()),
+    ensures if owned { unlink.ensures((),out) } else { out == Ok::<(),E>(()) },
+{
+    if owned { unlink() } else { Ok(()) }
+}
+
+/// Inventory must finish before any file can be removed.
+pub fn record_entry<T>(files: &mut Vec<T>, item:T, action:CleanupEntry) -> (proceed:bool)
+    ensures proceed == !(action is Preserve),
+        final(files)@ == if action is Remove { old(files)@.push(item) } else { old(files)@ },
+{
+    match action {
+        CleanupEntry::Marker => true,
+        CleanupEntry::Preserve => false,
+        CleanupEntry::Remove => { files.push(item); true }
+    }
 }
 
 /// A missing or busy gate yields no work. An acquisition error is not an empty inventory.

@@ -239,15 +239,17 @@ mod native {
     pub fn platform() -> String {
         format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
     }
+    // verus-boundary 13c49b2e4b2ef0015ac7c792818ebb9147adf3ead27abc30b9cb7b48e9e88e8c Traverse the serde platform maps and supply their ordered keys and insertion results to valid_release_header, check_members and available_asset.
     fn release(r: &Release) -> Result<()> {
-        if !valid_release_header(
-            r.schema.as_bytes(),
-            r.source_commit.as_bytes(),
-            r.source_tree.as_bytes(),
-            r.platforms.len(),
-        ) {
-            return Err("invalid release identity".into());
-        }
+        asset_identity::require(
+            valid_release_header(
+                r.schema.as_bytes(),
+                r.source_commit.as_bytes(),
+                r.source_tree.as_bytes(),
+                r.platforms.len(),
+            ),
+            || "invalid release identity".to_owned(),
+        )?;
         name(&r.version)?;
         let mut files = BTreeSet::new();
         let mut members: Option<Vec<&String>> = None;
@@ -262,41 +264,39 @@ mod native {
             for (n, a) in tools {
                 name(n)?;
                 asset(a)?;
-                if !asset_identity::available_asset(
-                    &a.file,
-                    &format!("{n}-{p}"),
-                    files.insert(&a.file),
-                ) {
-                    return Err("ambiguous release asset".into());
-                }
+                asset_identity::require(
+                    asset_identity::available_asset(
+                        &a.file,
+                        &format!("{n}-{p}"),
+                        files.insert(&a.file),
+                    ),
+                    || "ambiguous release asset".to_owned(),
+                )?;
             }
         }
         Ok(())
     }
+    // verus-boundary c244b8aae44875cf1d5faa468d4e255cd8913f69403d4c88657df538e1a23d32 Observe the filesystem directory type or parse HTTPS input and report the directory_source or https_source decision.
     fn source(s: &Source) -> Result<()> {
-        match s {
-            Source::Directory { path }
-                if asset_identity::directory_source(path.is_absolute(), path.is_dir()) =>
-            {
-                Ok(())
+        let valid = match s {
+            Source::Directory { path } => {
+                asset_identity::directory_source(path.is_absolute(), path.is_dir())
             }
-            Source::Https { base_url, curl }
-                if asset_identity::https_source(
-                    base_url.strip_prefix("https://").map(str::as_bytes),
-                    curl,
-                ) =>
-            {
-                Ok(())
-            }
-            _ => Err(
-                "source must be an absolute directory or HTTPS base URL with explicit curl".into(),
+            Source::Https { base_url, curl } => asset_identity::https_source(
+                base_url.strip_prefix("https://").map(str::as_bytes),
+                curl,
             ),
-        }
+        };
+        asset_identity::require(valid, || {
+            "source must be an absolute directory or HTTPS base URL with explicit curl".to_owned()
+        })
     }
+    // verus-boundary eca944773df6f7e92c6e18534f13794273f28244e95feddaaafa13ed2cfd91c3 Decode the lock maps and format errors from install_declaration, destination and the installer filename comparison.
     fn lock(l: &Lock) -> Result<()> {
-        if !asset_identity::install_declaration(&l.schema, l.install.len(), l.installers.len()) {
-            return Err("invalid install declaration".into());
-        }
+        asset_identity::require(
+            asset_identity::install_declaration(&l.schema, l.install.len(), l.installers.len()),
+            || "invalid install declaration".to_owned(),
+        )?;
         name(&l.version)?;
         asset(&l.manifest)?;
         source(&l.source)?;
@@ -321,72 +321,103 @@ mod native {
         for (p, a) in &l.installers {
             name(p)?;
             asset(a)?;
-            if !asset_identity::same_text(&a.file, &format!("chrono-distribution-{p}")) {
-                return Err("installer platform mismatch".into());
-            }
+            asset_identity::require(
+                asset_identity::same_text(&a.file, &format!("chrono-distribution-{p}")),
+                || "installer platform mismatch".to_owned(),
+            )?;
         }
         Ok(())
     }
+    // verus-boundary 176926d15a6595447c7c1e8fa0070e301ab939c61588c234d6a890c9a8ff5839 Borrow the staging lease and wire curl to download_attempts, which controls the retry count and terminal outcome.
     fn download(
         curl: &str,
         url: &str,
         destination: &Path,
         stage: Option<&staging::Stage>,
     ) -> Result<()> {
-        let mut selected = url.to_owned();
-        for attempt in 1..=3u8 {
-            let mut command = Command::new(curl);
-            if let Some(stage) = stage {
-                stage.borrow(&mut command).map_err(|e| e.to_string())?;
-            }
-            command
-                .args([
-                    "--disable",
-                    "--fail",
-                    "--location",
-                    "--silent",
-                    "--show-error",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--connect-timeout",
-                    "30",
-                    "--max-time",
-                    "300",
-                    "--output",
-                ])
-                .arg(destination);
-            if attempt > 1 {
-                command.args(["--header", "Cache-Control: no-cache"]);
-            }
-            let result = command
-                .args(["--write-out", "%{response_code}", "--url", &selected])
-                .output()
-                .map_err(|e| format!("download: {e}"))?;
-            if result.status.success() {
-                return Ok(());
-            }
-            let code = String::from_utf8_lossy(&result.stdout);
-            if !asset_identity::retry_expired_redirect(
-                result.status.code().unwrap_or(-1),
-                code.trim(),
-                attempt,
-            ) {
-                return Err(format!("download failed: HTTP {code} ({})", result.status));
-            }
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos();
-            let separator = if url.contains('?') { '&' } else { '?' };
-            selected = format!(
-                "{url}{separator}chrono_refresh={nonce}-{}-{attempt}",
-                std::process::id()
-            );
+        struct Curl<'a> {
+            curl: &'a str,
+            url: &'a str,
+            destination: &'a Path,
+            stage: Option<&'a staging::Stage>,
         }
-        Err("release download attempts exhausted".into())
+        impl asset_identity::Transport<String> for Curl<'_> {
+            // verus-boundary 91a5dca3bcaefe712974793769dacf1a0321a0d0a354969826e3dcc037a0ac14 Run one curl process, refresh its URL on request and report the original exit and HTTP status to download_attempts.
+            fn request(
+                &mut self,
+                attempt: u8,
+                refresh: bool,
+            ) -> std::result::Result<(), (String, i32, String)> {
+                let Self {
+                    curl,
+                    url,
+                    destination,
+                    stage,
+                } = *self;
+                let local_error = |error: String| (error, -1, String::new());
+                let mut selected = url.to_owned();
+                if refresh {
+                    let nonce = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|e| local_error(e.to_string()))?
+                        .as_nanos();
+                    let separator = if url.contains('?') { '&' } else { '?' };
+                    selected = format!(
+                        "{url}{separator}chrono_refresh={nonce}-{}-{}",
+                        std::process::id(),
+                        attempt - 1
+                    );
+                }
+                let mut command = Command::new(curl);
+                if let Some(stage) = stage {
+                    stage
+                        .borrow(&mut command)
+                        .map_err(|e| local_error(e.to_string()))?;
+                }
+                command
+                    .args([
+                        "--disable",
+                        "--fail",
+                        "--location",
+                        "--silent",
+                        "--show-error",
+                        "--proto",
+                        "=https",
+                        "--proto-redir",
+                        "=https",
+                        "--connect-timeout",
+                        "30",
+                        "--max-time",
+                        "300",
+                        "--output",
+                    ])
+                    .arg(destination);
+                if refresh {
+                    command.args(["--header", "Cache-Control: no-cache"]);
+                }
+                let result = command
+                    .args(["--write-out", "%{response_code}", "--url", &selected])
+                    .output()
+                    .map_err(|e| local_error(format!("download: {e}")))?;
+                let code = String::from_utf8_lossy(&result.stdout);
+                if result.status.success() {
+                    return Ok(());
+                }
+                Err((
+                    format!("download failed: HTTP {code} ({})", result.status),
+                    result.status.code().unwrap_or(-1),
+                    code.trim().to_owned(),
+                ))
+            }
+        }
+        asset_identity::download_attempts(&mut Curl {
+            curl,
+            url,
+            destination,
+            stage,
+        })
     }
+    // verus-boundary 28405e9db97d43bed8f2bd5dad68863aac014ff19bfdd3afb7b8b7ee160a5ea2 Read the declared document or measured SHA-256 for expectation and atomically persist the verified tempfile.
     fn fetch_release(
         repository: &str,
         tag: &str,
@@ -402,10 +433,12 @@ mod native {
         for part in [owner, project, tag, filename] {
             name(part)?;
         }
-        let expected = match (sha256, expected_json) {
-            (Some(hash), None) if asset_identity::valid_hex(hash.as_bytes(), 64) => None,
-            (None, Some(path)) => Some(read::<Value>(Path::new(path))?),
-            _ => return Err("supply exactly one expected SHA-256 or JSON document".into()),
+        use asset_identity::Expected;
+        let expected = asset_identity::expectation(sha256, expected_json)
+            .ok_or("supply exactly one expected SHA-256 or JSON document")?;
+        let expected = match expected {
+            Expected::Hash(hash) => Expected::Hash(hash),
+            Expected::Document(path) => Expected::Document(read::<Value>(Path::new(path))?),
         };
         let parent = dest
             .parent()
@@ -415,14 +448,16 @@ mod native {
         let url = format!("https://github.com/{repository}/releases/download/{tag}/{filename}");
         download(curl, &url, stage.path(), None)?;
         let (observed, size) = file_identity(stage.path())?;
-        if let Some(hash) = sha256 {
-            if !asset_identity::same_text(&observed, hash) {
-                return Err(format!("SHA-256 mismatch for {filename}"));
+        match expected {
+            Expected::Hash(hash) => {
+                asset_identity::require(asset_identity::same_text(&observed, hash), || {
+                    format!("SHA-256 mismatch for {filename}")
+                })?
             }
-        }
-        if let Some(document) = expected {
-            if read::<Value>(stage.path())? != document {
-                return Err(format!("JSON identity mismatch for {filename}"));
+            Expected::Document(document) => {
+                asset_identity::require(read::<Value>(stage.path())? == document, || {
+                    format!("JSON identity mismatch for {filename}")
+                })?
             }
         }
         stage.persist(dest).map_err(|e| e.to_string())?;
@@ -469,6 +504,7 @@ mod native {
     }
 
     impl asset_identity::Transaction<asset_identity::FetchStep, String> for PublishedFetch<'_> {
+        // verus-boundary b8d11b7902fceff3f148b5d978fec46896371fff2e201d9278b7c9c55a3e9fdf Execute the gh transfer, measure published_bytes and run the requested external verifier in validate_fetch order.
         fn apply(&mut self, step: asset_identity::FetchStep) -> Result<bool> {
             use asset_identity::FetchStep;
             match step {
@@ -487,9 +523,9 @@ mod native {
                         .stdout(out)
                         .status()
                         .map_err(|e| format!("asset download: {e}"))?;
-                    if !status.success() {
-                        return Err(format!("asset download: {status}"));
-                    }
+                    asset_identity::require(status.success(), || {
+                        format!("asset download: {status}")
+                    })?;
                 }
                 FetchStep::VerifyTransport => {
                     let (hash, size) = file_identity(self.stage.path())?;
@@ -503,12 +539,10 @@ mod native {
                                 .ok_or("unsupported asset digest")
                         })
                         .transpose()?;
-                    if !asset_identity::published_bytes(size, self.asset.size, declared, &hash) {
-                        return Err(format!(
-                            "release asset identity mismatch for {}",
-                            self.asset.name
-                        ));
-                    }
+                    asset_identity::require(
+                        asset_identity::published_bytes(size, self.asset.size, declared, &hash),
+                        || format!("release asset identity mismatch for {}", self.asset.name),
+                    )?;
                     self.identity = Some((hash, size));
                 }
                 FetchStep::VerifyContents => {
@@ -521,19 +555,20 @@ mod native {
                         .arg(self.stage.path())
                         .output()
                         .map_err(|e| format!("asset verifier: {e}"))?;
-                    if !output.status.success() {
-                        return Err(format!(
+                    asset_identity::require(output.status.success(), || {
+                        format!(
                             "asset verifier ({}): {}",
                             output.status,
                             String::from_utf8_lossy(&output.stderr).trim()
-                        ));
-                    }
+                        )
+                    })?;
                 }
             }
             Ok(true)
         }
     }
 
+    // verus-boundary 51af4dabb2ce9920786a61ab593b22f16bb9877258ca36d7f6375b40dd7b7aae Read GitHub release and paginated asset records for published_tag, unique_upload and validate_fetch, then persist the verified tempfile.
     fn fetch_published(
         repository: &str,
         tag: &str,
@@ -541,9 +576,9 @@ mod native {
         dest: &Path,
         verifier: &[String],
     ) -> Result<Value> {
-        if verifier.is_empty() {
-            return Err("supply -- VERIFIER [ARGS...]".into());
-        }
+        asset_identity::require(!(verifier.is_empty()), || {
+            "supply -- VERIFIER [ARGS...]".to_owned()
+        })?;
         let (owner, project) = repository
             .split_once('/')
             .ok_or("expected owner/repository")?;
@@ -552,9 +587,10 @@ mod native {
         }
         let releases = format!("repos/{repository}/releases");
         let release: PublishedRelease = github_json(&[&format!("{releases}/tags/{tag}")])?;
-        if release.draft || release.tag_name != tag {
-            return Err(format!("no published release for tag {tag}"));
-        }
+        asset_identity::require(
+            asset_identity::published_tag(release.draft, &release.tag_name, tag),
+            || format!("no published release for tag {tag}"),
+        )?;
         let pages: Vec<Vec<PublishedAsset>> = github_json(&[
             "--paginate",
             "--slurp",
@@ -567,9 +603,10 @@ mod native {
         let asset = matches
             .next()
             .ok_or_else(|| format!("missing release asset {filename}"))?;
-        if matches.next().is_some() || asset.state != "uploaded" {
-            return Err(format!("ambiguous or incomplete release asset {filename}"));
-        }
+        asset_identity::require(
+            asset_identity::unique_upload(matches.next().is_some(), &asset.state),
+            || format!("ambiguous or incomplete release asset {filename}"),
+        )?;
         let parent = dest
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -582,14 +619,15 @@ mod native {
             verifier,
             identity: None,
         };
-        if !asset_identity::validate_fetch(&mut fetch)? {
-            return Err("asset validation declined".into());
-        }
+        asset_identity::require(asset_identity::validate_fetch(&mut fetch)?, || {
+            "asset validation declined".to_owned()
+        })?;
         let (hash, size) = fetch.identity.ok_or("missing verified asset identity")?;
         stage.persist(dest).map_err(|e| e.to_string())?;
         Ok(value!({"asset":filename,"size":size,"sha256":hash}))
     }
 
+    // verus-boundary 144013bc18c862d0d6c361efbd341f0b3456d03cf5c173f3df80154bff8fdb7e Adapt the selected local path or HTTPS transport to a staged file, measured by verify.
     fn fetch(s: &Source, a: &Asset, to: &Path, stage: &staging::Stage) -> Result<()> {
         asset(a)?;
         source(s)?;
@@ -648,20 +686,23 @@ mod native {
 
     /// Package only the plan's already built files from a clean, fixed source tree.
     /// Build provenance/SDK closure is a separate obligation; SHA-256 is byte identity.
+    // verus-boundary c5f3a7aa88437cee9c435c0d39ceb6b474a784d48da77c8cd68e25439020fb08 Read Git identifiers, executable modes and manifest paths, copy assets and provide the final Git observations to package_steps.
     fn pack(root: &Path, assets: &Path, plan: &Path, out: &Path) -> Result<Value> {
         let plan: Plan = read(plan)?;
-        if !asset_identity::pack_plan(&plan.schema, plan.assets.len()) {
-            return Err("invalid release plan".into());
-        }
+        asset_identity::require(
+            asset_identity::pack_plan(&plan.schema, plan.assets.len()),
+            || "invalid release plan".to_owned(),
+        )?;
         name(&plan.version)?;
-        if !asset_identity::clean_source(&git(root, &["status", "--porcelain"])?) {
-            return Err("release source tree is dirty".into());
-        }
+        asset_identity::require(
+            asset_identity::clean_source(&git(root, &["status", "--porcelain"])?),
+            || "release source tree is dirty".to_owned(),
+        )?;
         let commit = git(root, &["rev-parse", "HEAD"])?;
         let tree = git(root, &["rev-parse", "HEAD^{tree}"])?;
-        if !asset_identity::absent_output(1, out.exists()) {
-            return Err("release output already exists".into());
-        }
+        asset_identity::require(asset_identity::absent_output(1, out.exists()), || {
+            "release output already exists".to_owned()
+        })?;
         let parent = out.parent().ok_or("output has no parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
@@ -674,9 +715,9 @@ mod native {
                 .map_err(|e| e.to_string())?
                 .permissions()
                 .mode();
-            if !staging::reuse_payload(Some(mode)) {
-                return Err(format!("not executable: {path}"));
-            }
+            asset_identity::require(staging::reuse_payload(Some(mode)), || {
+                format!("not executable: {path}")
+            })?;
             let file = format!("{n}-{p}");
             fs::copy(from, stage.path().join(&file)).map_err(|e| e.to_string())?;
             tools.insert(n, inspect(&stage.path().join(&file), file)?);
@@ -696,14 +737,16 @@ mod native {
             stage: stage.path(),
             output: out,
         };
-        if !asset_identity::run_transaction(&asset_identity::package_steps(), &mut publication)? {
-            return Err("release source changed while packaging".into());
-        }
+        asset_identity::require(
+            asset_identity::run_transaction(&asset_identity::package_steps(), &mut publication)?,
+            || "release source changed while packaging".to_owned(),
+        )?;
         Ok(
             value!({"platform":p,"version":r.version,"source_commit":r.source_commit,"source_tree":r.source_tree}),
         )
     }
     /// Combine explicitly supplied, matching platform packages; no directory discovery.
+    // verus-boundary f1468f9a6a823283ff3f00b7d5d9d2249a03ffe036719baa2dbece56799eb478 Read and copy platform packages admitted by admit_assembly_source and platform_available before publish_assembly.
     fn assemble(
         inputs: &[PathBuf],
         out: &Path,
@@ -714,13 +757,14 @@ mod native {
         if let Some((from, to)) = promotion {
             name(from)?;
             name(to)?;
-            if asset_identity::same_text(from, to) {
-                return Err("promotion needs different input and output versions".into());
-            }
+            asset_identity::require(!(asset_identity::same_text(from, to)), || {
+                "promotion needs different input and output versions".to_owned()
+            })?;
         }
-        if !asset_identity::absent_output(inputs.len(), out.exists()) {
-            return Err("need inputs and absent output".into());
-        }
+        asset_identity::require(
+            asset_identity::absent_output(inputs.len(), out.exists()),
+            || "need inputs and absent output".to_owned(),
+        )?;
         let parent = out.parent().ok_or("output has no parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
@@ -749,9 +793,10 @@ mod native {
                 platforms: BTreeMap::new(),
             });
             for (p, members) in r.platforms {
-                if !asset_identity::platform_available(&c.platforms, &p) {
-                    return Err(format!("duplicate platform: {p}"));
-                }
+                asset_identity::require(
+                    asset_identity::platform_available(&c.platforms, &p),
+                    || format!("duplicate platform: {p}"),
+                )?;
                 for a in members.values() {
                     let from = member_path(dir, &a.file)?;
                     require_regular_file(&from)?;
@@ -794,6 +839,7 @@ mod native {
             inspect(&path, "release.json".into())
         }
 
+        // verus-boundary 53e67df853d4cfa803904caa30cb083140b4843e1ea5b8504c6827bb85ed1a3f Read platform object sections for native_release_protocol and write the shell installer in publish_assembly.
         fn launcher(&mut self) -> Result<Asset> {
             let members = self
                 .release
@@ -847,12 +893,13 @@ mod native {
     }
 
     impl staging::InstallPublication<PathBuf, String> for InstallPublication<'_> {
+        // verus-boundary edd73b51f0de30e5955005571a8df0484898c824774fdecca1b9446cf0f32e8f Check destination filesystem type, create its parent and report presence to publish_install.
         fn prepare(&mut self, index: usize) -> Result<(PathBuf, bool)> {
             let relative = &self.entries[index].1;
             let to = member_path(self.root, relative)?;
-            if to.exists() && !to.is_file() {
-                return Err(format!("destination is not a file: {relative}"));
-            }
+            asset_identity::require(!(to.exists() && !to.is_file()), || {
+                format!("destination is not a file: {relative}")
+            })?;
             fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
             let present = to.exists();
             Ok((to, present))
@@ -918,6 +965,7 @@ mod native {
         }
     }
 
+    // verus-boundary d1d9f8c0314ea870e4b8eecdfd201dcfacac5b7e2b92c560d3a40459f3e5627b Build the serialized lock from the manifest and the exact destinations admitted by select_members.
     fn adoption(manifest: &Path, r: &Release, origin: Source, members: &[String]) -> Result<Lock> {
         source(&origin)?;
         // release() has already required every platform to publish the same names.
@@ -1075,6 +1123,7 @@ mod native {
     }
 
     /// Generate a launcher from validated declarations; the shell never parses JSON.
+    // verus-boundary 204eb3bb634a04c8378ba45d15e957f7d5939afd6acfaef2467947a62e9c9476 Render and chmod POSIX source using release_protocol, launcher_steps and the verified argument and integrity tables.
     fn launcher(
         path: &Path,
         l: &Lock,
@@ -1206,6 +1255,7 @@ mod native {
     }
 
     /// Arguments come from the checksum-bound release launcher after it has acquired this program.
+    // verus-boundary b4a3bf91be150a294a942dc50691df253d227bc78a6fa0fa7d98c8a479b83111 Decode native paths and numeric arguments, open the manifest exclusively and execute native_release_steps via run_transaction.
     pub fn launch_release(
         args: &[String],
         report: impl FnMut(Value) -> Result<()>,
@@ -1234,15 +1284,17 @@ mod native {
         else {
             return Err(bootstrap("invalid release handoff".into()));
         };
-        let origin = match kind.as_str() {
-            "directory" => Source::Directory {
+        let origin = match asset_identity::handoff(kind) {
+            asset_identity::SourceMode::Directory => Source::Directory {
                 path: location.into(),
             },
-            "https" => Source::Https {
+            asset_identity::SourceMode::Https => Source::Https {
                 base_url: location.clone(),
                 curl: curl.clone(),
             },
-            _ => return Err(bootstrap("invalid release source".into())),
+            asset_identity::SourceMode::Invalid => {
+                return Err(bootstrap("invalid release source".into()));
+            }
         };
         source(&origin).map_err(bootstrap)?;
         let length = length
@@ -1274,6 +1326,7 @@ mod native {
         impl<F: FnMut(Value) -> Result<()>> asset_identity::Transaction<LaunchStep, Failure>
             for Launch<'_, F>
         {
+            // verus-boundary 6ec5fad960c7c6e6a6a41df53f59de200dc373d8bff09dcc7d29e5a923844a4f Perform the requested filesystem, curl or reporting operation in native_release_steps. matches_observed_asset checks the manifest.
             fn apply(&mut self, step: LaunchStep) -> std::result::Result<bool, Failure> {
                 let mismatch =
                     || bootstrap(format!("integrity mismatch: {}", self.manifest.display()));
@@ -1319,7 +1372,7 @@ mod native {
                         }
                     },
                     LaunchStep::Regular => {
-                        if !self.manifest.is_file() {
+                        if asset_identity::regular_file(self.manifest.is_file()).is_err() {
                             return Err(bootstrap(format!(
                                 "missing file: {}",
                                 self.manifest.display()
@@ -1383,6 +1436,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary f6a7a48a48b71fb1087ce033b64c08bb2279d821c0c15a2f8bb55bf6bcae09c4 Write the staged lock and launcher and compare filesystem bytes with compare_adoption and same_adoption_contents before publish_install.
     pub fn adopt(
         root: &Path,
         manifest: &Path,
@@ -1423,6 +1477,7 @@ mod native {
         stage.publish(root, &entries)?;
         Ok(value!({"version":l.version,"lock":LOCK_PATH,"bootstrap":BOOTSTRAP_PATH}))
     }
+    // verus-boundary badec03bed74bd0f55f0ca485b905a861fd20d9cae72886df48f1c0228c7ad3a Fetch and stage platform payloads admitted by admit_install_platform, destination_file and reuse_payload, then call publish_install.
     pub fn install(root: &Path) -> Result<Value> {
         let l: Lock = read(&member_path(root, LOCK_PATH)?)?;
         lock(&l)?;
@@ -1463,7 +1518,7 @@ mod native {
                 .get(n)
                 .ok_or_else(|| format!("unregistered release member: {n}"))?;
             let to = member_path(root, dst)?;
-            if to.exists() && !to.is_file() {
+            if !asset_identity::destination_file(to.exists(), to.is_file()) {
                 return Err(format!("destination is not a file: {dst}"));
             }
             // Existing bytes are a cache only after verification; executable mode is part of usable installation.
@@ -1493,6 +1548,7 @@ mod native {
 
     /// mise owns downloading, locking and placement. Its selected source and the bytes present
     /// after installation are independently checked on every call, including warm reuse.
+    // verus-boundary cb9233810bb2d8ef7dda96da7935f77527d000b330733c7a5ee3d6b7183a28bf Read TOML, invoke mise and inspect canonical paths and file descriptors for exact_pin, managed_member, reuse_payload and installed_identity.
     fn install_http(
         host: &Path,
         pin: &Path,
@@ -1514,12 +1570,10 @@ mod native {
         name(repo)?;
         let reserved = host.join(reserved);
         let reserved = resolved_path(&reserved)?;
-        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("linux", "x86_64") => ("linux-x64", "linux-x86_64"),
-            ("linux", "aarch64") => ("linux-arm64", "linux-aarch64"),
-            ("macos", "aarch64") => ("macos-arm64", "macos-aarch64"),
-            ("macos", "x86_64") => ("macos-x64", "macos-x86_64"),
-            _ => return Ok(value!({"installed":false,"reason":"unsupported platform"})),
+        let Some(platform) =
+            asset_identity::http_platform(std::env::consts::OS, std::env::consts::ARCH)
+        else {
+            return Ok(value!({"installed":false,"reason":"unsupported platform"}));
         };
         let data: toml::Value =
             toml::from_str(&fs::read_to_string(&pin).map_err(|e| e.to_string())?)
@@ -1590,7 +1644,7 @@ mod native {
         let source = record["source"]["path"]
             .as_str()
             .ok_or("missing mise configuration path")?;
-        if record["version"].as_str() != Some(version)
+        if !asset_identity::exact_pin(record["version"].as_str(), version)
             || fs::canonicalize(source).map_err(|e| e.to_string())? != pin
         {
             return Err("mise selected another pin".into());
@@ -1611,7 +1665,10 @@ mod native {
             .join(format!("http-{program}"))
             .join(version);
         let directory = resolved_path(destination)?;
-        let collision = directory.starts_with(&reserved) || reserved.starts_with(&directory);
+        let collision = asset_identity::overlap(
+            directory.starts_with(&reserved),
+            reserved.starts_with(&directory),
+        );
         if !asset_identity::managed_member(expected == directory, collision, url, &expected_url) {
             return Err("unexpected asset source or installation directory".into());
         }
@@ -1636,17 +1693,19 @@ mod native {
             .open(&selected)
             .map_err(|e| e.to_string())?;
         let info = file.metadata().map_err(|e| e.to_string())?;
-        if !info.is_file() || info.mode() & 0o111 == 0 {
+        if !info.is_file() || !staging::reuse_payload(Some(info.mode())) {
             return Err("expected a regular executable".into());
         }
         let mut hasher = digest_io::IoWrapper(Sha256::new());
         let size = io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
         let observed = hex::encode(hasher.0.finalize());
         let final_info = fs::symlink_metadata(&selected).map_err(|e| e.to_string())?;
-        if info.dev() != final_info.dev()
-            || info.ino() != final_info.ino()
-            || !asset_identity::same_text(digest, &observed)
-        {
+        if !asset_identity::installed_identity(
+            (info.dev(), info.ino()),
+            (final_info.dev(), final_info.ino()),
+            digest,
+            &observed,
+        ) {
             return Err(
                 "installed asset changed or its digest differs from the release pin".into(),
             );
@@ -1656,21 +1715,27 @@ mod native {
         )
     }
 
+    // verus-boundary f419b7aed886a59433478fb3056fde40bee70811e8f85ba73bd321aa54106b7e Canonicalize each existing ancestor and ask missing_path whether an absent component may be appended.
     fn resolved_path(path: &Path) -> Result<PathBuf> {
         match path.canonicalize() {
             Ok(value) => Ok(value),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if fs::symlink_metadata(path).is_ok() {
-                    return Err("unresolvable symbolic link".into());
+                let parent = path.parent();
+                let name = path.file_name();
+                if let Some(error) = asset_identity::missing_path(
+                    fs::symlink_metadata(path).is_ok(),
+                    parent.is_some(),
+                    name.is_some(),
+                ) {
+                    return Err(error.into());
                 }
-                let parent = path.parent().ok_or("invalid installation root")?;
-                let name = path.file_name().ok_or("invalid installation component")?;
-                Ok(resolved_path(parent)?.join(name))
+                Ok(resolved_path(parent.unwrap())?.join(name.unwrap()))
             }
             Err(e) => Err(e.to_string()),
         }
     }
 
+    // verus-boundary e33b9b72fb01d57ad7160153fe6ffadfcb66e40ca81986dbc0c849420982c51d Decode process arguments and paths, then invoke the native command selected by verifier_separator, option_words, product_command and command_option.
     pub fn run(args: &[String]) -> Result<Value> {
         if args == ["--version"] {
             return Ok(value!(concat!(
@@ -1681,8 +1746,8 @@ mod native {
         const USAGE: &str = "expected pack/assemble/adopt/install/maintain, install-http, install-mise, install-fixed-components, install-component-action, fetch-release or fetch-published\n\
             See README.md (English) or README.zh-CN.md (简体中文) for arguments and recovery.";
         let command = args.first().ok_or(USAGE)?;
-        let (args, verifier) = match (command.as_str(), args.iter().position(|s| s == "--")) {
-            ("fetch-published", Some(end)) => (&args[..end], &args[end + 1..]),
+        let (args, verifier) = match asset_identity::verifier_separator(args) {
+            Some(end) => (&args[..end], &args[end + 1..]),
             _ => (args, &[][..]),
         };
         let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
