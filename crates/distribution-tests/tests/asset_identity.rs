@@ -11,9 +11,9 @@ use chrono_distribution::asset_identity as policy;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
-#[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
 #[path = "installation.rs"]
@@ -28,6 +28,348 @@ use policy::cli;
 #[allow(dead_code)]
 #[path = "../../distribution/src/main.rs"]
 mod cli;
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn download_stops_on_success_or_terminal_error() {
+    struct Responses(Vec<(u8, bool)>, u8);
+    impl policy::Transport<u8> for Responses {
+        fn request(&mut self, attempt: u8, refresh: bool) -> Result<(), (u8, i32, String)> {
+            self.0.push((attempt, refresh));
+            if attempt == self.1 {
+                return Ok(());
+            }
+            Err((attempt, 22, if self.1 == 0 { "403" } else { "618" }.into()))
+        }
+    }
+    for (succeed, expected, attempts) in [
+        (0, Err(1), 1),
+        (1, Ok(()), 1),
+        (2, Ok(()), 2),
+        (3, Ok(()), 3),
+        (4, Err(3), 3),
+    ] {
+        let mut http = Responses(Vec::new(), succeed);
+        assert_eq!(policy::download_attempts(&mut http), expected);
+        assert_eq!(http.0, &[(1, false), (2, true), (3, true)][..attempts]);
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn installation_decisions_stop_at_the_first_failure() {
+    use chrono_distribution::mise_install::*;
+    let seen = std::cell::RefCell::new(Vec::new());
+    let outputs = checked_map(&[1, 2, 3], |i| {
+        seen.borrow_mut().push(*i);
+        if *i == 2 { Err(7) } else { Ok(*i) }
+    });
+    assert_eq!(outputs, Err(7));
+    assert_eq!(seen.into_inner(), vec![1, 2]);
+    assert_eq!(
+        install_commands(2, || Err(9), || panic!("continued")),
+        Err(9)
+    );
+    assert_eq!(
+        install_commands(0, || panic!("ran empty install"), || Err(3)),
+        Err(3)
+    );
+    assert!(matches!(
+        binding(true, "mise", true, false, Some(&9)),
+        Binding::Recorded
+    ));
+    assert!(matches!(
+        binding(false, "mise", true, false, Some(&9)),
+        Binding::Search
+    ));
+    assert!(matches!(
+        binding(false, "mise", true, true, Some(&9)),
+        Binding::Verified(9)
+    ));
+    assert!(matches!(
+        binding(false, "tool", true, false, None::<&u8>),
+        Binding::Which
+    ));
+    for invalid in ["", ".", "..", "x/y", "/x"] {
+        assert!(!executable_name(invalid.as_bytes()));
+    }
+    assert!(executable_name(b".tool"));
+    assert!(!permitted_text(TextKind::Credential, b""));
+    assert!(!permitted_text(TextKind::Credential, b"abc def"));
+    assert!(!permitted_text(TextKind::Selector, b""));
+    assert!(permitted_text(TextKind::Selector, b"a b"));
+    assert!(!permitted_text(TextKind::Output, b"ok\nBAD=1"));
+    assert!(matches!(
+        advance_page(u64::MAX, "next"),
+        PageResult::Overflow
+    ));
+    assert!(matches!(
+        advance_page(u64::MAX, "done"),
+        PageResult::Complete
+    ));
+    assert!(matches!(advance_page(1, "next"), PageResult::Continue(2)));
+    assert!(matches!(advance_page(1, "other"), PageResult::Invalid));
+    assert!(matches!(
+        publication(Some(0), false),
+        Publish::RemoveOverlay
+    ));
+    assert!(matches!(publication(Some(1), true), Publish::WriteOverlay));
+    assert!(matches!(publication(None, true), Publish::RemoveReceipt));
+    assert!(matches!(publication(None, false), Publish::WriteReceipt));
+    assert!(published_environment(2, 2, 0));
+    assert!(!published_environment(2, 2, 1));
+    assert!(!published_environment(3, 2, 0));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn release_download_obeys_retry_and_identity_limits() {
+    use policy::{Download, Expected, download_result, expectation, published_tag, unique_upload};
+    assert!(matches!(
+        download_result(false, 22, "618", 2),
+        Download::Retry
+    ));
+    assert!(matches!(
+        download_result(false, 22, "618", 3),
+        Download::Fail
+    ));
+    assert!(matches!(
+        download_result(false, 22, "403", 1),
+        Download::Fail
+    ));
+    assert!(matches!(download_result(true, 0, "200", 1), Download::Done));
+    let hash = "a".repeat(64);
+    assert!(matches!(expectation(Some(&hash), None), Some(Expected::Hash(h)) if h == hash));
+    assert!(matches!(
+        expectation(None, Some("doc")),
+        Some(Expected::Document("doc"))
+    ));
+    assert!(expectation(Some(&hash), Some("doc")).is_none());
+    assert!(expectation(Some("bad"), None).is_none());
+    assert!(expectation(None, None).is_none());
+    assert!(!published_tag(true, "v1", "v1"));
+    assert!(!published_tag(false, "v2", "v1"));
+    assert!(published_tag(false, "v1", "v1"));
+    assert!(!unique_upload(true, "uploaded"));
+    assert!(!unique_upload(false, "open"));
+    assert!(unique_upload(false, "uploaded"));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn process_exits_and_registry_failures_keep_their_origin() {
+    use chrono_distribution::mise_install::{process_code, require_registered, result_status};
+    assert_eq!(process_code(Some(17), Some(9)), 17);
+    assert_eq!(process_code(None, Some(9)), 137);
+    assert_eq!(process_code(None, None), 129);
+    assert_eq!(process_code(Some(256), None), 1);
+    assert_eq!(process_code(None, Some(i32::MAX)), 1);
+    assert!(result_status(false, 0).is_ok());
+    assert_eq!(result_status(true, 0).unwrap_err().status, 1);
+    assert_eq!(result_status(false, 9).unwrap_err().status, 9);
+    let empty = require_registered(vec![]).unwrap_err();
+    assert_eq!(empty.status, 4);
+    assert!(empty.message.is_none());
+    assert_eq!(
+        require_registered(vec!["a".into(), "b".into()]).unwrap(),
+        ["a", "b"]
+    );
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn fixed_component_lock_requires_unique_origin_and_revision() {
+    use chrono_distribution::mise_install::{
+        component_pin, composite_layout, registration_bytes, selected_component,
+    };
+    let ids = (Some(4), Some(9));
+    assert!(component_pin(1, ids, ids, true, Some("oid"), "oid"));
+    assert!(!component_pin(2, ids, ids, true, Some("oid"), "oid"));
+    assert!(!component_pin(
+        1,
+        ids,
+        (Some(4), Some(8)),
+        true,
+        Some("oid"),
+        "oid"
+    ));
+    assert!(!component_pin(
+        1,
+        (None, None),
+        (None, None),
+        true,
+        Some("oid"),
+        "oid"
+    ));
+    assert!(!component_pin(1, ids, ids, false, Some("oid"), "oid"));
+    assert!(!component_pin(1, ids, ids, true, Some("changed"), "oid"));
+    assert!(composite_layout("composite", "bash", 1, 1));
+    assert!(!composite_layout("composite", "bash", 1, 2));
+    assert!(!composite_layout("composite", "bash", 0, 0));
+    assert!(registration_bytes(
+        b"repo",
+        b"tool",
+        b"CHRONO_CI_A_EXECUTABLE",
+        true,
+        true,
+        true
+    ));
+    assert!(!registration_bytes(
+        b"repo",
+        b"tool",
+        b"CHRONO_CI_A_EXECUTABLE",
+        true,
+        true,
+        false
+    ));
+    assert!(selected_component(b"id", &[b'a'; 40], true, true));
+    assert!(!selected_component(b"id", &[b'a'; 40], false, true));
+    assert!(!selected_component(b"id", &[b'a'; 40], true, false));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn named_channel_precedes_command_lookup_and_malformed_bytes_never_launch() {
+    use chrono_distribution::mise_install::{
+        Channel, channel, command_path, digest_matches, scratch_owned,
+    };
+    assert!(matches!(channel("stable", true), Channel::Named));
+    assert!(matches!(channel("preview", false), Channel::Named));
+    assert!(matches!(channel("v1.2.3", true), Channel::Grep));
+    assert!(matches!(channel("v1.2.3", false), Channel::Exact(true)));
+    assert!(matches!(channel("v1.2", false), Channel::Exact(false)));
+    for input in ["", "v1.2.3\n", "_", "stable/", "é"] {
+        assert!(matches!(channel(input, true), Channel::Invalid));
+    }
+    assert_eq!(
+        command_path(true, 7, Err, |_| panic!("unexpected direct run")),
+        Err::<(), _>(7)
+    );
+    assert_eq!(
+        command_path(false, 9, |_| panic!("unexpected host run"), Ok),
+        Ok::<_, ()>(9)
+    );
+    assert!(digest_matches("a", "a"));
+    assert!(!digest_matches("a", "A"));
+    assert!(scratch_owned(true, true, true));
+    assert!(!scratch_owned(false, true, true));
+    assert!(!scratch_owned(true, false, true));
+    assert!(!scratch_owned(true, true, false));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn exact_channel_tags_require_complete_version_and_suffix_parts() {
+    use chrono_distribution::mise_install::exact_tag;
+    for tag in ["v0.0.0", "v01.2.3", "v1.23.405-rc-1.2", "v1.2.3--"] {
+        assert!(exact_tag(tag.as_bytes()), "{tag}");
+    }
+    for tag in [
+        "",
+        "v",
+        "1.2.3",
+        "V1.2.3",
+        "v.2.3",
+        "v1..3",
+        "v1.2.",
+        "v1.2",
+        "v1.2.3.4",
+        "v1.2.3-",
+        "v1.2.3-a.",
+        "v1.2.3-a..b",
+        "v1.2.3-.rc",
+        "v1.2.3+build",
+        "v1.2.3-a_b",
+    ] {
+        assert!(!exact_tag(tag.as_bytes()), "{tag}");
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn manifest_checks_reject_the_first_invalid_field() {
+    use policy::{AssetFault, admit_asset, check_members};
+    assert!(matches!(admit_asset(b"..", b"", 0), Err(AssetFault::Name)));
+    assert!(matches!(
+        admit_asset(b"tool", b"", 1),
+        Err(AssetFault::Identity)
+    ));
+    assert!(admit_asset(b"tool", &[b'a'; 64], 1).is_ok());
+    let a = "a".to_string();
+    let b = "b".to_string();
+    let prior = check_members(false, None, vec![&a]).unwrap();
+    assert_eq!(
+        check_members(true, Some(prior.clone()), vec![&b]),
+        Err("release has no installer")
+    );
+    assert_eq!(
+        check_members(false, Some(prior.clone()), vec![&b]),
+        Err("platform release members differ")
+    );
+    assert_eq!(check_members(false, Some(prior), vec![&a]), Ok(vec![&a]));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn maintenance_respects_the_gate_and_only_counts_removals() {
+    use policy::{CleanupEntry, clear_marker, count_stage, maintain_gate, record_entry};
+    assert_eq!(
+        clear_marker(false, || -> Result<(), u8> { panic!("foreign owner") }),
+        Ok(())
+    );
+    assert_eq!(clear_marker(true, || Err(7)), Err(7));
+    let mut inventory = Vec::new();
+    assert!(record_entry(&mut inventory, 1, CleanupEntry::Marker));
+    assert!(record_entry(&mut inventory, 2, CleanupEntry::Remove));
+    assert!(!record_entry(&mut inventory, 3, CleanupEntry::Preserve));
+    assert_eq!(inventory, [2]);
+    let skip = |_: u8| -> Result<usize, u8> { panic!("no acquired gate") };
+    assert_eq!(
+        maintain_gate(0, 2, || panic!("invalid retention"), skip),
+        Err(2)
+    );
+    assert_eq!(maintain_gate(1, 2, || Ok(None), skip), Ok(0));
+    assert_eq!(maintain_gate(1, 2, || Err(4), skip), Err(4));
+    assert_eq!(maintain_gate(1, 2, || Ok(Some(7)), Err), Err(7));
+    let name = b"stage-0123456789abcdef";
+    assert_eq!(
+        count_stage(5, b"other", || 8, || panic!("not a stage")),
+        Ok(5)
+    );
+    assert_eq!(count_stage(5, name, || 8, || Ok(false)), Ok(5));
+    assert_eq!(count_stage(5, name, || 8, || Ok(true)), Ok(6));
+    assert_eq!(count_stage(5, name, || 8, || Err(7)), Err(7));
+    assert_eq!(count_stage(usize::MAX, name, || 8, || Ok(true)), Err(8));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn maintenance_uses_the_entire_raw_name() {
+    use policy::{CleanupEntry, cleanup_entry, stage_name};
+    for name in ["payload-0", "backup-19", "lock", "launcher", "release.json"] {
+        assert!(matches!(
+            cleanup_entry(false, true, name.as_bytes()),
+            CleanupEntry::Remove
+        ));
+        assert!(matches!(
+            cleanup_entry(false, false, name.as_bytes()),
+            CleanupEntry::Preserve
+        ));
+    }
+    for name in ["backup-", "payload-0x", "payload", "unknown", "lock.bak"] {
+        assert!(matches!(
+            cleanup_entry(false, true, name.as_bytes()),
+            CleanupEntry::Preserve
+        ));
+    }
+    assert!(matches!(
+        cleanup_entry(false, true, b"backup-\xff"),
+        CleanupEntry::Preserve
+    ));
+    assert!(stage_name(b"stage-0123456789abcdef"));
+    assert!(!stage_name(b"stage-0123456789abcdefx"));
+    assert!(!stage_name(b"Stage-0123456789abcdef"));
+}
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
@@ -125,10 +467,10 @@ fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
 }
 
 fn matches_host_template(roadmap: &String, workflow: &String, installer: &String) -> (matched: bool)
-    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a"@ && installer@ == "395ac07f275d645165183c99687e41d8864806348fc02108a6d3a321f087098b"@),
+    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a"@ && installer@ == "fbe177a7eb954ecdee2f42e731f40bdb349cfc80a8f58d9884bc76150835079a"@),
 {
     roadmap.eq(&"42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string()) && workflow.eq(&"677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a".to_string())
-        && installer.eq(&"395ac07f275d645165183c99687e41d8864806348fc02108a6d3a321f087098b".to_string())
+        && installer.eq(&"fbe177a7eb954ecdee2f42e731f40bdb349cfc80a8f58d9884bc76150835079a".to_string())
 }
 
 fn expect(ok: bool)
@@ -259,15 +601,22 @@ fn only_registered_options_repeat_for_each_product_command() {
     expect(!command_option(&Maintain,"--keep-seconds",2));
 }
 
+#[cfg(verus_keep_ghost)]
+fn numbered_payload(name: &[u8])
+    requires name@ == "payload-".spec_bytes() + seq![48u8],
+{
+    let ghost prefix = "payload-".spec_bytes();
+    assert(name@.take(prefix.len() as int) =~= prefix);
+    assert(name@.skip(prefix.len() as int) =~= seq![48u8]);
+    expect(matches!(policy::cleanup_entry(false,true,name),policy::CleanupEntry::Remove));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn maintenance_preserves_unknown_entries_and_rejects_zero_retention() {
     use policy::CleanupEntry;
-    expect(matches!(policy::cleanup_entry(true,false,false,None),CleanupEntry::Marker));
-    expect(matches!(policy::cleanup_entry(false,true,true,None),CleanupEntry::Remove));
-    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[48u8])),CleanupEntry::Remove));
-    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[])),CleanupEntry::Preserve));
-    expect(matches!(policy::cleanup_entry(false,false,true,None),CleanupEntry::Preserve));
-    expect(matches!(policy::cleanup_entry(false,true,false,None),CleanupEntry::Preserve));
+    expect(matches!(policy::cleanup_entry(true,false,".prepared".as_bytes()),CleanupEntry::Marker));
+    expect(matches!(policy::cleanup_entry(false,true,"release.json".as_bytes()),CleanupEntry::Remove));
+    expect(matches!(policy::cleanup_entry(false,false,"lock".as_bytes()),CleanupEntry::Preserve));
     expect(!policy::positive_retention(0));
     expect(policy::positive_retention(1));
 }

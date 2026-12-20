@@ -3,7 +3,7 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -14,6 +14,424 @@ use super::{
 use crate::asset_identity::{valid_hex as component_hex, valid_name as component_name};
 
 verus! {
+/// Preserve declaration order and the first failed observation. The returned
+/// paths may enter the binding map only once the whole selection succeeded.
+pub fn checked_map<'a,T,U,E,F>(items:&'a [T], operation:F) -> (out:Result<Vec<U>,E>)
+    where F:Fn(&'a T)->Result<U,E>,
+    requires forall|i:int| 0 <= i < items.len() ==> operation.requires((&items[i],)),
+    ensures match out {
+        Ok(values) => values.len() == items.len()
+            && forall|i:int| 0 <= i < items.len() ==> operation.ensures((&items[i],),Ok(#[trigger] values[i])),
+        Err(e) => exists|previous:Seq<U>| #![trigger previous.len()]
+            previous.len() < items.len() && operation.ensures((&items[previous.len() as int],),Err(e))
+            && forall|i:int| 0 <= i < previous.len() ==> operation.ensures((&items[i],),Ok(#[trigger] previous[i])),
+    },
+{
+    let mut values = Vec::new();
+    while values.len() < items.len()
+        invariant values.len() <= items.len(),
+            forall|i:int| 0 <= i < items.len() ==> operation.requires((&items[i],)),
+            forall|i:int| 0 <= i < values.len() ==> operation.ensures((&items[i],),Ok(#[trigger] values[i])),
+        decreases items.len()-values.len(),
+    {
+        let n = values.len();
+        match operation(&items[n]) {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                assert(operation.ensures((&items[values@.len() as int],),Err(error)));
+                return Err(error);
+            }
+        }
+    }
+    Ok(values)
+}
+
+pub fn fixed_args(args:&[String]) -> (out:Result<bool,&'static str>)
+    ensures out == if args.len() < 4 { Err("expected install-fixed-components --action PATH --bindings PATH") }
+        else if args[0]@ != "--action"@ || args[2]@ != "--bindings"@ { Err("expected --action PATH --bindings PATH") }
+        else if args.len() == 4 { Ok(false) }
+        else if args.len() == 8 && args[4]@ == "--actions-lock"@ && args[6]@ == "--workflow"@ { Ok(true) }
+        else { Err("expected --actions-lock PATH --workflow WORKFLOW") },
+{
+    if args.len() < 4 { Err("expected install-fixed-components --action PATH --bindings PATH") }
+    else if args[0].as_str() != "--action" || args[2].as_str() != "--bindings" { Err("expected --action PATH --bindings PATH") }
+    else if args.len() == 4 { Ok(false) }
+    else if args.len() == 8 && args[4].as_str() == "--actions-lock" && args[6].as_str() == "--workflow" { Ok(true) }
+    else { Err("expected --actions-lock PATH --workflow WORKFLOW") }
+}
+
+pub fn component_asset(parts:Option<(&[u8],&[u8])>, digest:Option<&[u8]>, fresh:bool)
+    -> (valid:bool)
+    ensures valid == (fresh && (parts matches Some((tag,file)) && spec_component_name(tag@) && spec_component_name(file@))
+        && (digest matches Some(bytes) && bytes.len() == 64
+            && forall|i:int| 0 <= i < bytes.len() ==> component_hex_digit(#[trigger] bytes[i]))),
+{
+    match (parts,digest) {
+        (Some((tag,file)),Some(hash)) => fresh && component_name(tag) && component_name(file) && component_hex(hash,64),
+        _ => false,
+    }
+}
+
+pub fn output_binding(expression:Option<&String>, expected:&String) -> (valid:bool)
+    ensures valid == (expression matches Some(s) && s@ == expected@),
+{ match expression { Some(s) => s.as_str() == expected.as_str(), None => false } }
+
+/// Every expected environment write must occur exactly once, in any order.
+/// The adapter supplies membership observations by removing lines from the set.
+pub fn published_environment(lines:usize, expected:usize, remaining:usize) -> (valid:bool)
+    ensures valid == (lines == expected && remaining == 0),
+{ lines == expected && remaining == 0 }
+
+pub fn selected_executable(name:&[u8], regular:bool, executable:bool) -> (valid:bool)
+    ensures valid == (spec_component_name(name@) && regular && executable),
+{ component_name(name) && regular && executable }
+
+pub fn local_source(properties:Option<(&str,&str,&str)>, command:&str, linux:bool, mac:bool) -> (valid:bool)
+    ensures valid == (linux && mac && (properties matches Some((version,bin,selected))
+        && bin@ == command@ && selected@ == version@)),
+{
+    match properties {
+        Some((version,bin,selected)) => exact_tool(command,bin,selected,version) && linux && mac,
+        None => false,
+    }
+}
+
+/// A failure from installing specific tools must prevent the remaining install.
+pub fn install_commands<E,A,B>(count:usize, selected:A, remaining:B) -> (out: Result<(),E>)
+    where A:FnOnce()->Result<(),E>, B:FnOnce()->Result<(),E>,
+    requires count > 0 ==> selected.requires(()), remaining.requires(()),
+    ensures if count == 0 { remaining.ensures((),out) }
+        else { (out is Err && selected.ensures((),out))
+            || (selected.ensures((),Ok(())) && remaining.ensures((),out)) },
+{
+    if count > 0 { selected()?; }
+    remaining()
+}
+
+pub fn validates_request(bind:bool, receipt:bool) -> (ok:bool)
+    ensures ok == (!bind || receipt),
+{ !bind || receipt }
+
+pub fn installation_platform(os:&str, arch:&str) -> (out:ActionPlatform)
+    ensures out == if os@ == "linux"@ && arch@ == "x86_64"@ {ActionPlatform::LinuxX64}
+        else if os@ == "macos"@ && arch@ == "aarch64"@ {ActionPlatform::MacArm64}
+        else {ActionPlatform::Unsupported},
+{
+    proof { reveal_strlit("linux"); reveal_strlit("macos"); }
+    if os == "linux" && arch == "x86_64" {ActionPlatform::LinuxX64}
+    else if os == "macos" && arch == "aarch64" {ActionPlatform::MacArm64}
+    else {ActionPlatform::Unsupported}
+}
+
+pub enum Binding<'a,T> { Recorded, Search, Verified(&'a T), Which }
+
+pub fn binding<'a,T>(recorded:bool, name:&str, overlay:bool, record_mise:bool, verified:Option<&'a T>)
+    -> (out: Binding<'a,T>)
+    ensures if recorded { out is Recorded }
+        else if name@ == "mise"@ && overlay && !record_mise { out is Search }
+        else { match verified { Some(p) => out == Binding::Verified(p), None => out is Which } },
+{
+    if recorded { Binding::Recorded }
+    else if name == "mise" && overlay && !record_mise { Binding::Search }
+    else { match verified { Some(p) => Binding::Verified(p), None => Binding::Which } }
+}
+
+pub fn executable_name(bytes:&[u8]) -> (ok:bool)
+    ensures ok == (bytes.len() > 0 && bytes@ != seq![46u8] && bytes@ != seq![46u8,46u8]
+        && forall|i:int| 0 <= i < bytes.len() ==> #[trigger] bytes[i] != 47),
+{
+    assert((bytes@ == seq![46u8]) == (bytes.len() == 1 && bytes[0] == 46)) by {
+        if bytes.len() == 1 && bytes[0] == 46 { assert(bytes@ =~= seq![46u8]); }
+    }
+    assert((bytes@ == seq![46u8,46u8]) == (bytes.len() == 2 && bytes[0] == 46 && bytes[1] == 46)) by {
+        if bytes.len() == 2 && bytes[0] == 46 && bytes[1] == 46 { assert(bytes@ =~= seq![46u8,46u8]); }
+    }
+    if !registry_segment(bytes) { return false; }
+    let mut i = 0;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j:int| 0 <= j < i ==> #[trigger] bytes[j] != 47,
+        decreases bytes.len()-i,
+    {
+        if bytes[i] == 47 { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub enum Publish { RemoveOverlay, WriteOverlay, RemoveReceipt, WriteReceipt }
+
+pub fn publication(overlay_size:Option<u64>, empty:bool) -> (out:Publish)
+    ensures out == match overlay_size {
+        Some(size) => if size == 0 { Publish::RemoveOverlay } else { Publish::WriteOverlay },
+        None => if empty { Publish::RemoveReceipt } else { Publish::WriteReceipt },
+    },
+{
+    match overlay_size {
+        Some(0) => Publish::RemoveOverlay,
+        Some(_) => Publish::WriteOverlay,
+        None if empty => Publish::RemoveReceipt,
+        None => Publish::WriteReceipt,
+    }
+}
+
+pub fn selection_group(versions:bool, bytes:&[u8]) -> (group:Option<u8>)
+    ensures group == if versions { None } else if bytes.len() == 0 || bytes[0] != 46 { Some(0u8) }
+        else if bytes.len() > 1 && bytes[1] == 46 { Some(2u8) } else { Some(1u8) },
+{
+    if versions { None }
+    else if bytes.is_empty() || bytes[0] != 46 { Some(0) }
+    else if bytes.len() > 1 && bytes[1] == 46 { Some(2) }
+    else { Some(1) }
+}
+
+/// Credentials require printable ASCII. Host selectors allow spaces and UTF-8.
+/// Environment output permits everything except line terminators.
+#[derive(Clone, Copy)]
+pub enum TextKind { Credential, Selector, Output }
+
+pub open spec fn permitted(kind:TextKind, b:u8) -> bool {
+    match kind {
+        TextKind::Credential => 33 <= b <= 126,
+        TextKind::Selector => 32 <= b && b != 127,
+        TextKind::Output => b != 10 && b != 13,
+    }
+}
+
+pub fn permitted_text(kind:TextKind, bytes:&[u8]) -> (ok:bool)
+    ensures ok == ((kind is Output || bytes.len() > 0)
+        && forall|i:int| 0 <= i < bytes.len() ==> permitted(kind, #[trigger] bytes[i])),
+{
+    let mut i = 0;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j:int| 0 <= j < i ==> permitted(kind, #[trigger] bytes[j]),
+        decreases bytes.len() - i,
+    {
+        let b = bytes[i];
+        let allowed = match kind {
+            TextKind::Credential => b >= 33 && b <= 126,
+            TextKind::Selector => b >= 32 && b != 127,
+            TextKind::Output => b != 10 && b != 13,
+        };
+        if !allowed { return false; }
+        i += 1;
+    }
+    match kind { TextKind::Output => true, _ => !bytes.is_empty() }
+}
+
+pub enum Registry { Single, Platform, Unsupported }
+
+pub fn registry(schema:Option<&str>) -> (out:Registry)
+    ensures match schema {
+        None => out is Single,
+        Some(s) => if s@ == "chrono-git-configs/v1"@ { out is Platform }
+            else if "chrono-git-configs/".spec_bytes().is_prefix_of(s.spec_bytes()) { out is Unsupported }
+            else { out is Single },
+    },
+{
+    let Some(s) = schema else { return Registry::Single; };
+    let prefix = "chrono-git-configs/".as_bytes();
+    if s == "chrono-git-configs/v1" { Registry::Platform }
+    else if registered_prefix(s.as_bytes(), prefix) { Registry::Unsupported }
+    else { Registry::Single }
+}
+
+pub fn selected_checksums<'a>(platform:&str, current:&'a String, other:&'a String)
+    -> (out:(&'a String,&'a String))
+    ensures out == if platform@ == "linux-x64"@ { (current,other) } else { (other,current) },
+{ if platform == "linux-x64" { (current,other) } else { (other,current) } }
+
+pub fn receipt_line(overlay: bool, selector:&str) -> (record:bool)
+    ensures record == (!overlay && selector@ != "pinned"@),
+{ !overlay && selector != "pinned" }
+
+pub fn collect_fixed_table(disabled: bool, overridden:bool, declared: bool) -> (read:bool)
+    ensures read == (declared && !disabled && !overridden),
+{ !disabled && !overridden && declared }
+
+pub enum PageSource { Cached, Host, Resolver }
+
+pub fn page_source(cached:bool, observed:bool) -> (out:PageSource)
+    ensures out == if cached {PageSource::Cached} else if observed {PageSource::Host} else {PageSource::Resolver},
+{ if cached {PageSource::Cached} else if observed {PageSource::Host} else {PageSource::Resolver} }
+
+pub enum PageResult { Continue(u64), Complete, Invalid, Overflow }
+pub fn advance_page(page:u64, state:&str) -> (out:PageResult)
+    ensures out == if state@ == "done"@ { PageResult::Complete }
+        else if state@ != "next"@ { PageResult::Invalid }
+        else if page == u64::MAX { PageResult::Overflow }
+        else { PageResult::Continue((page+1) as u64) },
+{
+    match page_state(state) {
+        PageState::Done => PageResult::Complete,
+        PageState::Invalid => PageResult::Invalid,
+        PageState::Next if page == u64::MAX => PageResult::Overflow,
+        PageState::Next => PageResult::Continue(page+1),
+    }
+}
+
+/// The first three components are decimal. The fourth state admits
+/// dot-separated, nonempty prerelease components, including internal hyphens.
+pub open spec fn tag_step(state: Option<(u8,bool)>, b: u8) -> Option<(u8,bool)> {
+    match state {
+        None => None,
+        Some((part,filled)) =>
+            if 48 <= b <= 57 || part == 3 && (65 <= b <= 90 || 97 <= b <= 122 || b == 45) {
+                Some((part,true))
+            } else if filled && b == 46 && part < 2 {
+                Some(((part + 1) as u8,false))
+            } else if filled && (part == 2 && b == 45 || part == 3 && b == 46) {
+                Some((3u8,false))
+            } else { None },
+    }
+}
+
+pub open spec fn tag_prefix(bytes: Seq<u8>) -> Option<(u8,bool)>
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 { None }
+    else if bytes.len() == 1 {
+        if bytes[0] == 118 { Some((0u8,false)) } else { None }
+    } else {
+        tag_step(tag_prefix(bytes.drop_last()),bytes.last())
+    }
+}
+
+pub fn exact_tag(value: &[u8]) -> (valid: bool)
+    ensures valid == (tag_prefix(value@) == Some((2u8,true)) || tag_prefix(value@) == Some((3u8,true))),
+{
+    if value.is_empty() { return false; }
+    let mut i = 1usize;
+    let mut state = if value[0] == 118 { Some((0u8,false)) } else { None };
+    while i < value.len()
+        invariant 1 <= i <= value.len(), state == tag_prefix(value@.take(i as int)),
+        decreases value.len() - i,
+    {
+        let b = value[i];
+        proof {
+            let next = value@.take(i + 1);
+            assert(next.drop_last() =~= value@.take(i as int));
+            assert(next.last() == b);
+            assert(tag_prefix(next) == tag_step(state,b));
+        }
+        state = match state {
+            None => None,
+            Some((part,filled)) => {
+                let digit = 48 <= b && b <= 57;
+                let letter = (65 <= b && b <= 90) || (97 <= b && b <= 122);
+                if digit || part == 3 && (letter || b == 45) {
+                    Some((part,true))
+                } else if filled && b == 46 && part < 2 {
+                    Some((part + 1,false))
+                } else if filled && (part == 2 && b == 45 || part == 3 && b == 46) {
+                    Some((3,false))
+                } else { None }
+            }
+        };
+        i += 1;
+    }
+    assert(value@.take(i as int) =~= value@);
+    matches!(state, Some((2,true)) | Some((3,true)))
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    pub status: u8,
+    pub message: Option<String>,
+}
+
+pub fn diagnostic(message: String) -> (out: Failure)
+    ensures out.status == 1, out.message == Some(message),
+{
+    Failure { status: 1, message: Some(message) }
+}
+
+pub fn require_registered(names: Vec<String>) -> (out: Result<Vec<String>,Failure>)
+    ensures if names.len() == 0 {
+        out matches Err(e) && e.status == 4 && e.message is None
+    } else { out == Ok::<Vec<String>,Failure>(names) },
+{
+    if names.is_empty() { Err(Failure {status: 4, message: None}) } else { Ok(names) }
+}
+
+pub fn result_status(interrupted: bool, status: u8) -> (out: Result<(),Failure>)
+    ensures if !interrupted && status == 0 { out == Ok::<(),Failure>(()) }
+        else { out matches Err(e) && e.message is None && e.status == if interrupted {1u8} else {status} },
+{
+    let status = interrupted_status(interrupted, status);
+    if status == 0 { Ok(()) } else { Err(Failure {status, message: None}) }
+}
+
+pub fn process_code(code: Option<i32>, signal: Option<i32>) -> (out: u8)
+    ensures ({
+        let raw = match code {
+            Some(value) => value as int,
+            None => 128 + match signal { Some(s) => s as int, None => 1int },
+        };
+        out == if 0 <= raw <= 255 { raw as u8 } else { 1u8 }
+    }),
+{
+    let raw = match code {
+        Some(value) => value as i64,
+        None => 128i64 + match signal { Some(s) => s as i64, None => 1i64 },
+    };
+    if raw < 0 || raw > 255 { 1 } else { raw as u8 }
+}
+
+pub open spec fn channel_byte(b:u8) -> bool {
+    48 <= b <= 57 || 65 <= b <= 90 || 97 <= b <= 122 || b == 45 || b == 46
+}
+
+pub fn channel_text(bytes:&[u8]) -> (ok:bool)
+    ensures ok == (bytes.len() > 0 && forall|i:int| 0 <= i < bytes.len() ==> channel_byte(#[trigger] bytes[i])),
+{
+    let mut i=0;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|j:int| 0 <= j < i ==> channel_byte(#[trigger] bytes[j]),
+        decreases bytes.len() - i,
+    {
+        let b=bytes[i];
+        if !((48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
+            || b == 45 || b == 46) { return false; }
+        i += 1;
+    }
+    !bytes.is_empty()
+}
+
+pub enum Channel { Named, Invalid, Exact(bool), Grep }
+
+pub fn channel(value: &str, observe: bool) -> (out: Channel)
+    ensures ({
+        let bytes = value.spec_bytes();
+        if value@ == "stable"@ || value@ == "preview"@ { out is Named }
+        else if !(bytes.len() > 0 && forall|i:int| 0 <= i < bytes.len() ==> channel_byte(#[trigger] bytes[i])) {
+            out is Invalid
+        } else if observe { out is Grep }
+        else { out == Channel::Exact(tag_prefix(bytes) == Some((2u8,true)) || tag_prefix(bytes) == Some((3u8,true))) }
+    }),
+{
+    if value == "stable" || value == "preview" { Channel::Named }
+    else if !channel_text(value.as_bytes()) { Channel::Invalid }
+    else if observe { Channel::Grep }
+    else { Channel::Exact(exact_tag(value.as_bytes())) }
+}
+
+pub fn scratch_owned(same_parent: bool, prefix: bool, real_directory: bool) -> (ok: bool)
+    ensures ok == (same_parent && prefix && real_directory),
+{ same_parent && prefix && real_directory }
+
+pub fn digest_matches(actual:&str, expected:&str) -> (ok:bool)
+    ensures ok == (actual@ == expected@),
+{ actual == expected }
+
+/// Route a declared command through its original invocation, preserving the result.
+pub fn command_path<T,U,A,B>(declared:bool, input:U, host:A, direct:B) -> (out:T)
+    where A: FnOnce(U) -> T, B: FnOnce(U) -> T,
+    requires if declared { host.requires((input,)) } else { direct.requires((input,)) },
+    ensures if declared { host.ensures((input,),out) } else { direct.ensures((input,),out) },
+{
+    if declared { host(input) } else { direct(input) }
+}
+
 pub struct InstallRequest<'a> {
     pub host: &'a str,
     pub request_root: &'a str,
@@ -122,6 +540,50 @@ pub fn fixed_component_identity(id: &[u8], oid: &[u8]) -> (accepted: bool)
 {
     component_name(id) && component_hex(oid, 40)
 }
+
+pub fn registration_bytes(repo:&[u8], program:&[u8], variable:&[u8], prefix:bool, suffix:bool, fresh:bool)
+    -> (valid:bool)
+    ensures valid == (spec_component_name(repo@) && spec_component_name(program@) && prefix && suffix && fresh
+        && forall|i:int| 0 <= i < variable.len() ==> (65 <= #[trigger] variable[i] <= 90
+            || 48 <= variable[i] <= 57 || variable[i] == 95)),
+{
+    component_name(repo) && component_name(program) && prefix && suffix
+        && component_environment_bytes(variable) && fresh
+}
+
+pub fn composite_layout(using:&str, shell:&str, components:usize, bindings:usize) -> (ok:bool)
+    ensures ok == (using@ == "composite"@ && shell@ == "bash"@ && components > 0 && components == bindings),
+{ using == "composite" && shell == "bash" && components > 0 && components == bindings }
+
+pub fn selected_component(id:&[u8], oid:&[u8], new_id:bool, new_var:bool) -> (ok:bool)
+    ensures ok == (new_id && new_var && spec_component_name(id@) && oid.len() == 40
+        && forall|i:int| 0 <= i < oid.len() ==> component_hex_digit(#[trigger] oid[i])),
+{ new_id && new_var && fixed_component_identity(id,oid) }
+
+pub fn component_pin(references:usize, actual:(Option<u64>,Option<u64>),
+    expected:(Option<u64>,Option<u64>), host_ok:bool, revision:Option<&str>, oid:&str) -> (valid:bool)
+    ensures valid == (references == 1 && host_ok && (revision matches Some(r) && r@ == oid@)
+        && actual == expected && (actual.0 matches Some(owner) && owner > 0)
+        && (actual.1 matches Some(repo) && repo > 0)),
+{
+    let identity = match (actual,expected) {
+        ((Some(a),Some(b)),(Some(c),Some(d))) => locked_component_repository(a,b,c,d),
+        _ => false,
+    };
+    references == 1 && identity && host_ok && match revision {Some(r) => r == oid, None => false}
+}
+
+pub fn declared_site(step:&str) -> (source:bool)
+    ensures source == (step@ == "verified_path"@ || step@ == "binding_which"@ || step@ == "publish"@
+        || step@ == "remove_empty"@ || step@ == "fixed_table"@),
+{
+    step == "verified_path" || step == "binding_which" || step == "publish"
+        || step == "remove_empty" || step == "fixed_table"
+}
+
+pub fn which_site(staged:bool) -> (site:&'static str)
+    ensures site@ == if staged { "installed_which"@ } else { "binding_which"@ },
+{ if staged { "installed_which" } else { "binding_which" } }
 
 /// Bind a historical dependency to the positive repository IDs in the workflow's registry.
 pub fn locked_component_repository(owner: u64, repo: u64, expected_owner: u64, expected_repo: u64) -> (ok: bool)
@@ -310,11 +772,14 @@ pub fn admitted_target(link: bool, present: bool, expected: bool) -> (allowed: b
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use native::{Failure, run, run_action, run_fixed_components};
+pub use native::{run, run_action, run_fixed_components};
 
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    use super::{Recipe, Step, admitted_target, recipe, registered_prefix, steps};
+    use super::{
+        Failure, Recipe, Step, admitted_target, recipe, registered_prefix, require_registered,
+        steps,
+    };
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
@@ -330,26 +795,21 @@ mod native {
     };
     use tempfile::TempDir;
 
-    #[derive(Debug)]
-    pub struct Failure {
-        pub status: u8,
-        pub message: Option<String>,
-    }
     type Result<T> = std::result::Result<T, Failure>;
 
     impl From<String> for Failure {
+        // verus-boundary 5907e9bc1f3bb12e81166820ec171306257139a7a63dbe00851a29208d24c249 Adapt Rust From<String> to diagnostic, which supplies the failure status and preserves the text.
         fn from(message: String) -> Self {
-            Self {
-                status: 1,
-                message: Some(message),
-            }
+            super::diagnostic(message)
         }
     }
     impl From<io::Error> for Failure {
+        // verus-boundary ad57e1e31ff7d1ccd96142cc278a87d50c4e6b7276c9977655a54c9a0a5ef3f4 Render the native io::Error for the installer's diagnostic conversion.
         fn from(error: io::Error) -> Self {
             error.to_string().into()
         }
     }
+    // verus-boundary c53365c1b49dae2098adc64b1393c6ce77db4b33fe24b0b52911d26a632dd2a1 Convert a native Into<String> diagnostic to the caller's generic error type.
     fn fail<T>(message: impl Into<String>) -> Result<T> {
         Err(message.into().into())
     }
@@ -395,6 +855,7 @@ mod native {
     }
 
     impl super::StartupFiles<Failure> for SourceFiles<'_> {
+        // verus-boundary ae3cea1ad4b0e0bc9e78b88177a68e92ca2348fc7dc7068f308adcb541a51299 Read the next startup file observation for check_startup_files.
         fn next(&mut self) -> Option<Result<()>> {
             let site = self.sites.next()?;
             Some(self.open(site))
@@ -402,6 +863,7 @@ mod native {
     }
 
     impl SourceFiles<'_> {
+        // verus-boundary 7496c6bed7b2c75d19320950bd4e0e21a41cfa8aed6a7e5a5f99d4c3214c850a Open the declared startup member and format its OS-dependent diagnostic with the code from source_open_status.
         fn open(&self, site: &SourceSite) -> Result<()> {
             let path = crate::member_path(self.host, &site.path)?;
             fs::File::open(path).map(drop).map_err(|error| {
@@ -441,6 +903,7 @@ mod native {
     }
 
     impl Plan {
+        // verus-boundary 12c40388f0cb1e6f3d95763fe1b5df82bc0f2447e47fc647419ba013292beaf7 Observe the deserialized plan mode and command line table for observe_initial_command.
         fn observes_command(&self, name: &str) -> bool {
             super::observe_initial_command(
                 self.selection == Selection::HostReceipt,
@@ -480,82 +943,50 @@ mod native {
         MiseToolWithSed,
     }
 
+    // verus-boundary 97983f7a6804a9cc2cf5a5cbce88fdff8659e1b5f9cc68d50e14566142f6a8cb Supply the declared shell site and grep process result to channel. Native exact versions use exact_tag.
     fn validate_channel(value: &str, root: &Path, plan: &Plan) -> Result<()> {
-        if matches!(value, "stable" | "preview") {
-            return Ok(());
-        }
-        if value.is_empty()
-            || value
-                .bytes()
-                .any(|b| !b.is_ascii_alphanumeric() && !b".-".contains(&b))
-        {
-            return fail("Invalid CHRONO_TOOL_CHANNEL.");
-        }
-        if plan.observes_command("channel") {
-            use std::io::Seek;
-            let mut input = tempfile::tempfile()?;
-            writeln!(input, "{value}")?;
-            input.rewind()?;
-            let mut grep = Command::new("grep");
-            grep.args([
-                "-Eq",
-                "^v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*)?$",
-            ]);
-            if report_error(shell_input(
-                root,
-                &mut grep,
-                plan.command_lines.get("channel").copied(),
-                plan.channel_definition.as_deref(),
-                false,
-                input.into(),
-            ))
-            .is_ok_and(|out| out.status.success())
-            {
-                return Ok(());
+        let accepted = match super::channel(value, plan.observes_command("channel")) {
+            super::Channel::Named => return Ok(()),
+            super::Channel::Invalid => return fail("Invalid CHRONO_TOOL_CHANNEL."),
+            super::Channel::Exact(valid) => valid,
+            super::Channel::Grep => {
+                use std::io::Seek;
+                let mut input = tempfile::tempfile()?;
+                writeln!(input, "{value}")?;
+                input.rewind()?;
+                let mut grep = Command::new("grep");
+                grep.args([
+                    "-Eq",
+                    "^v[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*)?$",
+                ]);
+                report_error(shell_input(
+                    root,
+                    &mut grep,
+                    plan.command_lines.get("channel").copied(),
+                    plan.channel_definition.as_deref(),
+                    false,
+                    input.into(),
+                ))
+                .is_ok_and(|out| out.status.success())
             }
-            return fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.");
-        }
-        if exact_tag(value) {
-            Ok(())
-        } else {
-            fail("CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.")
-        }
-    }
-
-    fn exact_tag(value: &str) -> bool {
-        let Some(named) = value.strip_prefix('v') else {
-            return false;
         };
-        let (version, suffix) = named
-            .split_once('-')
-            .map_or((named, None), |(v, s)| (v, Some(s)));
-        let parts: Vec<_> = version.split('.').collect();
-        let valid_version = parts.len() == 3
-            && parts
-                .iter()
-                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        let valid_suffix = suffix.is_none_or(|s| {
-            s.split('.')
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-        });
-        valid_version && valid_suffix
+        asset_identity::require(accepted, || {
+            Failure::from(
+                "CHRONO_TOOL_CHANNEL expects stable, preview or an exact v tag.".to_owned(),
+            )
+        })
     }
 
+    // verus-boundary 8fee14d7b5825077efa84f1282e106b24bae3baaeb5279fb9c23a198bac6d166 Extract TOML fields for local_source and same_release_asset, including both platform rows.
     fn local_recipe(settings: &toml::Value, key: &str, tool: &Tool) -> bool {
         let Some(entry) = settings.get("tools").and_then(|t| t.get(key)) else {
             return false;
         };
         let field = |name: &str| entry.get(name).and_then(toml::Value::as_str);
-        let (Some(version), Some(bin), Some(selected)) = (
-            field("version"),
-            field("bin"),
-            tool.selector.strip_prefix('v'),
-        ) else {
-            return false;
-        };
-        if !super::exact_tool(&tool.command, bin, selected, version) {
-            return false;
-        }
+        let properties = field("version")
+            .zip(field("bin"))
+            .zip(tool.selector.strip_prefix('v'))
+            .map(|((version, bin), selected)| (version, bin, selected));
         let asset = |platform: &str, machine: &str| {
             let Some(row) = entry.get("platforms").and_then(|p| p.get(platform)) else {
                 return false;
@@ -576,9 +1007,15 @@ mod native {
             );
             super::same_release_asset(url, &expected, digest.as_bytes())
         };
-        asset("linux-x64", "linux-x86_64") && asset("macos-arm64", "macos-aarch64")
+        super::local_source(
+            properties,
+            &tool.command,
+            asset("linux-x64", "linux-x86_64"),
+            asset("macos-arm64", "macos-aarch64"),
+        )
     }
 
+    // verus-boundary b71e4d83feaa4cd714565abb6d15ac4e1057eefe9c1885022f6f256ad58aa73e Pass symlink metadata and the requested file type to admitted_target and format the path error.
     fn validate_path(path: &Path, want_directory: bool) -> Result<()> {
         let (link, present, expected) = match fs::symlink_metadata(path) {
             Ok(metadata) => (
@@ -603,6 +1040,7 @@ mod native {
         };
         fail(format!("Expected {role}: {}", path.display()))
     }
+    // verus-boundary 3584b7bd38c70099a29c6380240b2e7deba1ecae03caf00a4090f3ad938c006f Inspect the host directory tree with validate_path and order OS filenames by selection_group for diagnostics.
     fn validate_target(root: &Path, mode: Selection) -> Result<()> {
         let legacy = root.join(".config/mise/conf.d/zz-chrono-harness-resolved.toml");
         if mode == Selection::MiseOverlay {
@@ -623,16 +1061,10 @@ mod native {
                 let mut first = None;
                 for entry in entries {
                     let name = entry?.file_name();
-                    if name == "versions.toml" {
+                    let Some(group) =
+                        super::selection_group(name == "versions.toml", name.as_bytes())
+                    else {
                         continue;
-                    }
-                    let bytes = name.as_bytes();
-                    let group = if bytes.starts_with(b"..") {
-                        2
-                    } else if bytes.starts_with(b".") {
-                        1
-                    } else {
-                        0
                     };
                     let item = (group, name);
                     if first.as_ref().is_none_or(|old| &item < old) {
@@ -668,6 +1100,7 @@ mod native {
         tools: Option<RegisteredTools>,
     }
 
+    // verus-boundary 312f9c796adb7bbb99b51632dd94c0d53213cfb2562d25efd39220c378d14139 Name the serde_json value variant for jq-compatible diagnostics.
     fn json_kind(value: &serde_json::Value) -> &'static str {
         use serde_json::Value::*;
         match value {
@@ -680,6 +1113,7 @@ mod native {
         }
     }
 
+    // verus-boundary 08fbbcca08cc7a50ed518ada6cca3015c685f3173da61d4529997a79dd1263ce Deserialize HostRegistry, retain source line numbers and return the result of require_registered.
     fn registered_programs(source: &str, selected: &str) -> Result<Vec<String>> {
         let registry: HostRegistry = serde_json::from_str(source).map_err(|e| e.to_string())?;
         require_registered(registered_tools(
@@ -689,6 +1123,7 @@ mod native {
         )?)
     }
 
+    // verus-boundary f8c2181d9f8ddefc7db4ce1c2e2ca7eb35d9866761c06fb73fe0998b66b5dfe8 Decode ordered JSON entries and jq diagnostics. registered_prefix selects the executable names.
     fn registered_tools(
         tools: Option<RegisteredTools>,
         selected: &str,
@@ -728,39 +1163,33 @@ mod native {
         Ok(names)
     }
 
-    fn require_registered(names: Vec<String>) -> Result<Vec<String>> {
-        if names.is_empty() {
-            return Err(Failure {
-                status: 4,
-                message: None,
-            });
-        }
-        Ok(names)
-    }
-
+    // verus-boundary d234629fa2c6eade663f9bb6837b770ca3df98d171ae318e1496bb470c3268a5 Read selector JSON for registry and permitted_text, preserving platform lookup diagnostics.
     fn native_registry(root: &Path, registry: &str, platform: &str) -> Result<(String, String)> {
         let source = fs::read_to_string(root.join(registry))?;
         let selector: serde_json::Value =
             serde_json::from_str(&source).map_err(|e| e.to_string())?;
-        let selected = match selector["schema"].as_str() {
-            Some("chrono-git-configs/v1") => selector["platforms"][platform]
+        let schema = selector["schema"].as_str();
+        let selected = match super::registry(schema) {
+            super::Registry::Platform => selector["platforms"][platform]
                 .as_str()
-                .filter(|p| !p.is_empty() && !p.bytes().any(|b| b < 32 || b == 127))
+                .filter(|p| super::permitted_text(super::TextKind::Selector, p.as_bytes()))
                 .ok_or_else(|| Failure {
                     status: 5,
                     message: Some(format!("Missing or invalid host config for {platform}")),
                 })?,
-            Some(s) if s.starts_with("chrono-git-configs/") => {
+            super::Registry::Unsupported => {
+                let s = schema.unwrap_or_default();
                 return Err(Failure {
                     status: 5,
                     message: Some(format!("Unsupported host config selector: {s}")),
                 });
             }
-            _ => registry,
+            super::Registry::Single => registry,
         };
         Ok((selected.to_owned(), source))
     }
 
+    // verus-boundary e70d4224c1d5811618dc2a7466c96a6740c756821a08180fcf292191036285a0 Run jq at its original script location and decode its UTF-8 stdout without trailing newlines.
     fn registry_output(root: &Path, args: &[&str], line: u64) -> Result<String> {
         let out = checked_output(shell_output(
             root,
@@ -772,6 +1201,7 @@ mod native {
         Ok(text.trim_end_matches('\n').to_owned())
     }
 
+    // verus-boundary 9527cd1cff30323d80bb9f44221e7608bc10724db86576ada4ecd00dc72342d3 Read config files and jq output. registry_segment and registered_programs check paths and decoded entries.
     fn programs(
         root: &Path,
         platform: &str,
@@ -860,10 +1290,12 @@ mod native {
         registered_programs(&contents, &relative)
     }
 
+    // verus-boundary 06baa29f128f40808b9705462a2988de4b8aa60af33a731d03c6b08e39d7f822 Supply the inherited OS stdin handle to checked_input.
     fn checked(command: &mut Command, capture: bool) -> Result<Vec<u8>> {
         checked_input(command, capture, Stdio::inherit())
     }
 
+    // verus-boundary a8f79b8be72d5e681b82fd4fe8455a59d8fc61707b101a725063efc852a0b47c Bind std::process streams, spawn the process and pass its collected output to checked_output.
     fn checked_input(command: &mut Command, capture: bool, stdin: Stdio) -> Result<Vec<u8>> {
         command.stderr(Stdio::inherit()).stdin(stdin);
         command.stdout(if capture {
@@ -877,6 +1309,7 @@ mod native {
     // Signal handlers only set this flag. Diagnostics, waits and cleanup run on the main thread.
     static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+    // verus-boundary 8dc8e2c5771cc47b8b759b90d2381b645375387defcb965aeafebc40629bb98e Store the signal observation in the atomic flag from the OS signal handler.
     extern "C" fn interrupt_install(_: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -884,6 +1317,7 @@ mod native {
     struct InstallTraps(Vec<(libc::c_int, libc::sigaction)>);
 
     impl InstallTraps {
+        // verus-boundary a40e4ac1f6d6d96c5cd57a03e71d5b4d89d2295c552f80965a1e0ffa1acc75b9 Install POSIX signal handlers and retain each prior disposition, preserving inherited SIG_IGN.
         fn install() -> Result<Self> {
             let mut traps = Self(Vec::new());
             for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
@@ -912,6 +1346,7 @@ mod native {
     }
 
     impl Drop for InstallTraps {
+        // verus-boundary da80d6bd945863ad36a4b561a7eb647fc971875fddfada621c7297a114ca0426 Restore saved sigaction structures in reverse installation order on native scope exit.
         fn drop(&mut self) {
             for (signal, previous) in self.0.drain(..).rev() {
                 // Each action was read from this signal before installing the temporary trap.
@@ -922,45 +1357,37 @@ mod native {
         }
     }
 
+    // verus-boundary 9aeff10e83645843f3cbbf8818c129d324e591cdfc81f71e9698a6e047ef1b66 Read and clear the shared signal flag with one atomic swap.
     fn take_interrupt() -> bool {
         INTERRUPTED.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
+    // verus-boundary 6cfcb74eabda07515d89c797a3312d4039ecb79010bd73a0576c282fea290036 Read the native interrupt flag at the command boundary for result_status.
     fn command_status(status: u8) -> Result<()> {
-        let code = super::interrupted_status(take_interrupt(), status);
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(Failure {
-                status: code,
-                message: None,
-            })
-        }
+        super::result_status(take_interrupt(), status)
     }
 
+    // verus-boundary 7f4cd10fa61ef2cbc7c1c7de779580164accb79cfaeb9ab53295e0bc522570be Observe the Unix exit code or terminating signal and pass both to process_code.
     fn child_status(output: &std::process::Output) -> u8 {
-        let code = output
-            .status
-            .code()
-            .unwrap_or_else(|| 128 + output.status.signal().unwrap_or(1));
-        u8::try_from(code).unwrap_or(1)
+        super::process_code(output.status.code(), output.status.signal())
     }
 
+    // verus-boundary 8751ade7f3b1d95a9d978b995f610c46994351ce71c0757f3cff8d0b3d1d785e Expose captured stdout after result_status accepts the observed process result.
     fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {
         command_status(child_status(&output))?;
         Ok(output.stdout)
     }
 
+    // verus-boundary 85be094a5f42f1e23fb09fb403576e6d8f9413b22037952411a78c65b6dc4f2e Resolve the installation path and measure its file digest for digest_matches.
     fn verify(path: &Path, expected: &str) -> Result<()> {
         let canonical = path.canonicalize()?;
         let (digest, _) = crate::native::file_identity(&canonical)?;
-        if digest == expected {
-            Ok(())
-        } else {
-            fail(format!("SHA-256 mismatch for {}", path.display()))
-        }
+        asset_identity::require(super::digest_matches(&digest, expected), || {
+            Failure::from(format!("SHA-256 mismatch for {}", path.display()))
+        })
     }
 
+    // verus-boundary a80907a3b41f21fe776103a63ebaec3af3bfc023c7185e5877b31aa63aaa8573 Supply inherited stdin for execution at a registered shell source location.
     fn shell_output(
         root: &Path,
         command: &mut Command,
@@ -970,6 +1397,7 @@ mod native {
         shell_input(root, command, source_line, None, capture, Stdio::inherit())
     }
 
+    // verus-boundary cccc074c9e89f07c301ecc32841aeaaad655158ec86baa20b9c0c45ab4bcd4f0 Read the current native environment and stream handles for shell_io.
     fn shell_input(
         root: &Path,
         command: &mut Command,
@@ -986,6 +1414,7 @@ mod native {
         shell_io(root, command, source_line, definition, stdin, stdout)
     }
 
+    // verus-boundary 6a7b3aac0c3f66b99c8a865813dcd1e068997172cc529b51c2d7bf315fd9e098 Connect process stdio and render Unix launch errors with the registered shell source and shell_lookup_status.
     fn shell_io(
         root: &Path,
         command: &mut Command,
@@ -1055,12 +1484,14 @@ mod native {
         Host(PathBuf),
     }
     impl ScratchDirectory {
+        // verus-boundary 2d1f43a876964f64c00d8687a211ab7a44da5f1331c2df4f292ef7708b036c75 Borrow the filesystem path from either a TempDir handle or a host-created path.
         fn path(&self) -> &Path {
             match self {
                 Self::Native(temp) => temp.path(),
                 Self::Host(path) => path,
             }
         }
+        // verus-boundary 7603d85be8b429300f198bff2d6b29cd2c512afe2e12cfb6c8faf945e05f4fe7 Create the directory via tempfile or mktemp and supply the actual parent, prefix and symlink metadata to scratch_owned.
         fn create(
             root: &Path,
             plan: &Plan,
@@ -1091,18 +1522,20 @@ mod native {
             }
             let path = PathBuf::from(OsString::from_vec(value));
             // Only the directory created inside the requested parent may enter recursive cleanup.
-            if path.parent() != Some(parent)
-                || !path
-                    .file_name()
-                    .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
-                || !path.symlink_metadata().is_ok_and(|m| m.is_dir())
-            {
-                return fail("mktemp did not return the requested directory");
-            }
+            let owned = super::scratch_owned(
+                path.parent() == Some(parent),
+                path.file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(prefix.as_bytes())),
+                path.symlink_metadata().is_ok_and(|m| m.is_dir()),
+            );
+            asset_identity::require(owned, || {
+                Failure::from("mktemp did not return the requested directory".to_owned())
+            })?;
             Ok(Self::Host(path))
         }
     }
 
+    // verus-boundary c07c1ef84c1754012fa0dddec6493ab61cd380b8efac3c1477126f39dcfeb7d2 Emit the optional diagnostic once to stderr and return the error without that message.
     fn report_error<T>(result: Result<T>) -> Result<T> {
         result.map_err(|mut failure| {
             if let Some(message) = failure.message.take() {
@@ -1116,6 +1549,7 @@ mod native {
         version: String,
         expected: String,
     }
+    // verus-boundary 90556f08274ab3add4d3dd976eb8fdb998771218335e1c2427300f468f470a6c Read environment or gh stdout without printing it and check the token with permitted_text.
     fn github_token() -> Result<Option<OsString>> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         let token = match ["GITHUB_TOKEN", "GH_TOKEN"]
@@ -1144,7 +1578,7 @@ mod native {
                 OsString::from_vec(bytes.to_vec())
             }
         };
-        if token.is_empty() || !token.as_bytes().iter().all(u8::is_ascii_graphic) {
+        if !super::permitted_text(super::TextKind::Credential, token.as_bytes()) {
             return fail("Invalid GitHub credential");
         }
         Ok(Some(token))
@@ -1179,6 +1613,7 @@ mod native {
     }
 
     impl Installer<'_> {
+        // verus-boundary 44d9e356f794f6027667300bbfda61c317e723e4ae42032487761fd57e7fea39 Construct the mise process with the host root, ignored and trusted configuration paths.
         fn mise(&self) -> Command {
             let mut command = Command::new("mise");
             command
@@ -1187,16 +1622,20 @@ mod native {
                 .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
             command
         }
+        // verus-boundary 6b2b04de6a451cb6aadbed3385cb19db22e0bdfb1c335392bdc7a3104030eb95 Bind the selected settings call to command_path and return the actual captured bytes.
         fn disabled_tools(&self) -> Result<Vec<u8>> {
             let args = ["settings", "get", "disable_tools"];
-            if !super::observe_initial_command(
-                self.plan.selection == Selection::HostReceipt,
-                self.plan.mise_settings_line.is_some(),
-            ) {
-                return checked(self.mise().args(args), true);
-            }
-            self.host_command("mise", &args, self.plan.mise_settings_line)
+            super::command_path(
+                super::observe_initial_command(
+                    self.plan.selection == Selection::HostReceipt,
+                    self.plan.mise_settings_line.is_some(),
+                ),
+                &args,
+                |args| self.host_command("mise", args, self.plan.mise_settings_line),
+                |args| checked(self.mise().args(args), true),
+            )
         }
+        // verus-boundary ee59cf5c8ba9094d30bdd80a93bb6f58b1a270a849e2e4b58351fe993ffa37cd Bind host argv and source location to captured shell_output and decode its status.
         fn host_command(&self, name: &str, args: &[&str], line: Option<u64>) -> Result<Vec<u8>> {
             checked_output(shell_output(
                 &self.root,
@@ -1205,23 +1644,24 @@ mod native {
                 true,
             )?)
         }
+        // verus-boundary 8f07cc176ca8c74f47cfd1f7e732097eebc9a6b18f21609e6f28100353f963dc Run the file command with inherited streams and propagate checked_output errors.
         fn file_command(&self, step: &str, command: &mut Command) -> Result<()> {
             checked_output(self.shell_step(step, command, false)?)?;
             Ok(())
         }
 
+        // verus-boundary bf8ab09e6f1c8d8ae593b540319e2a4b37679327dd101cc42e22a2b8b7ce3061 Attach the source location selected by declared_site to the observed command's stream handles.
         fn shell_step(
             &self,
             step: &str,
             command: &mut Command,
             capture: bool,
         ) -> Result<std::process::Output> {
-            let definition = match step {
-                "verified_path" | "binding_which" | "publish" | "remove_empty" | "fixed_table" => {
-                    self.plan.channel_definition.as_deref()
-                }
-                _ => None,
-            };
+            let definition = self
+                .plan
+                .channel_definition
+                .as_deref()
+                .filter(|_| super::declared_site(step));
             self.export_to(command);
             shell_input(
                 &self.root,
@@ -1233,6 +1673,7 @@ mod native {
             )
         }
 
+        // verus-boundary e1985c170d8ff7bedeb15a43997ef232bd082ce779fb0c4980dc3c64abbd11ad Populate the child process environment with the host's exported mise paths.
         fn export_to(&self, command: &mut Command) {
             if self.environment_exported {
                 command
@@ -1241,64 +1682,70 @@ mod native {
             }
         }
 
+        // verus-boundary 58881fd0d35cdffc1e2c67cd69abb2b25ffd6f1c6ce29852ec3be0e9f5bec35a Supply the Command and its captured streams to the selected command_path implementation.
         fn external(&self, step: &str, command: &mut Command, capture: bool) -> Result<Vec<u8>> {
-            if self.plan.observes_command(step) {
-                checked_output(self.shell_step(step, command, capture)?)
-            } else {
-                checked(command, capture)
-            }
+            super::command_path(
+                self.plan.observes_command(step),
+                command,
+                |cmd| checked_output(self.shell_step(step, cmd, capture)?),
+                |cmd| checked(cmd, capture),
+            )
         }
+        // verus-boundary 82cb03d4654eebed113f69adf875592c91f75219ed05fc8eb8c4710360f87c44 Bind the observed file and PATH to native or shell hashing using command_path. digest_matches checks the result.
         fn verify_file(&self, path: &Path, expected: &str) -> Result<()> {
-            if !self.plan.observes_command("digest_shasum") {
-                return verify(path, expected);
-            }
-            use std::os::unix::fs::PermissionsExt;
-            let search = env::var_os("PATH").unwrap_or_default();
-            let sha256sum = env::split_paths(&search).any(|dir| {
-                self.root
-                    .join(dir)
-                    .join("sha256sum")
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            });
-            let (mut command, step) = if sha256sum {
-                (Command::new("sha256sum"), "digest_sha256sum")
-            } else {
-                let mut cmd = Command::new("shasum");
-                cmd.args(["-a", "256"]);
-                (cmd, "digest_shasum")
-            };
-            self.export_to(&mut command);
-            let bytes = checked_output(shell_input(
-                &self.root,
-                &mut command,
-                self.plan.command_lines.get(step).copied(),
-                None,
-                true,
-                fs::File::open(path)?.into(),
-            )?)?;
-            let output = String::from_utf8_lossy(&bytes);
-            let digest = output
-                .trim_end_matches('\n')
-                .split(' ')
-                .next()
-                .unwrap_or_default();
-            if digest != expected {
-                return fail(format!("SHA-256 mismatch for {}", path.display()));
-            }
-            Ok(())
+            super::command_path(
+                self.plan.observes_command("digest_shasum"),
+                path,
+                |path| {
+                    use std::os::unix::fs::PermissionsExt;
+                    let search = env::var_os("PATH").unwrap_or_default();
+                    let sha256sum = env::split_paths(&search).any(|dir| {
+                        self.root
+                            .join(dir)
+                            .join("sha256sum")
+                            .metadata()
+                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    });
+                    let (mut command, step) = super::command_path(
+                        sha256sum,
+                        (),
+                        |()| (Command::new("sha256sum"), "digest_sha256sum"),
+                        |()| {
+                            let mut cmd = Command::new("shasum");
+                            cmd.args(["-a", "256"]);
+                            (cmd, "digest_shasum")
+                        },
+                    );
+                    self.export_to(&mut command);
+                    let bytes = checked_output(shell_input(
+                        &self.root,
+                        &mut command,
+                        self.plan.command_lines.get(step).copied(),
+                        None,
+                        true,
+                        fs::File::open(path)?.into(),
+                    )?)?;
+                    let output = String::from_utf8_lossy(&bytes);
+                    let digest = output
+                        .trim_end_matches('\n')
+                        .split(' ')
+                        .next()
+                        .unwrap_or_default();
+                    asset_identity::require(super::digest_matches(digest, expected), || {
+                        Failure::from(format!("SHA-256 mismatch for {}", path.display()))
+                    })
+                },
+                |path| verify(path, expected),
+            )
         }
+        // verus-boundary 55e838a2cba7045b97791f70b7f2a28139d23a990e4a926f0ec8f9994394778f Invoke mise which at which_site and translate the command's Unix output bytes to a path.
         fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
             let mut command = self.mise();
             if staged {
                 command.arg("-C").arg(self.work.path());
             }
             let bytes = self.external(
-                if staged {
-                    "installed_which"
-                } else {
-                    "binding_which"
-                },
+                super::which_site(staged),
                 command.arg("which").arg(name),
                 true,
             )?;
@@ -1309,10 +1756,12 @@ mod native {
             }
             Ok(PathBuf::from(OsString::from_vec(path)))
         }
+        // verus-boundary 5248481ebc022ee5942ba3c6fd294ef40d05ad14a998851f7cb5e09e99101006 Run curl and the resolver for each page requested by advance_page and preserve HTTP diagnostics.
         fn host_pages(&self, seed: &Path, repository: &str, pages: &Path) -> Result<()> {
             use std::io::Seek;
             self.file_command("pages", Command::new("mkdir").arg(pages))?;
-            for page in 1u64.. {
+            let mut page = 1u64;
+            loop {
                 let headers = pages.join(format!("{page:020}.headers"));
                 let body = pages.join(format!("{page:020}.json"));
                 let mut curl = Command::new("curl");
@@ -1381,16 +1830,17 @@ mod native {
                 )?;
                 let text = String::from_utf8_lossy(&bytes);
                 let state = text.trim_end_matches('\n');
-                match super::page_state(state) {
-                    super::PageState::Next => continue,
-                    super::PageState::Done => return Ok(()),
-                    super::PageState::Invalid => {
+                match super::advance_page(page, state) {
+                    super::PageResult::Continue(next) => page = next,
+                    super::PageResult::Complete => return Ok(()),
+                    super::PageResult::Invalid => {
                         return fail(format!("Unexpected release page state: {state}"));
                     }
+                    super::PageResult::Overflow => return fail("Release page count overflow"),
                 }
             }
-            fail("Release page count overflow")
         }
+        // verus-boundary 97b61822dd543b60649bc655cb5c9a5322fb68cc6d541143e130fa702f9fab3b Download and verify the seed, obtain pages per page_source and invoke the resolver with resolver_flag.
         fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {
             if self.downloads.is_none() {
                 let supplied = env::temp_dir().canonicalize()?;
@@ -1462,18 +1912,20 @@ mod native {
                 return fail("Invalid release repository");
             }
             let pages = downloads.join(repo);
-            if !pages.is_dir() && self.plan.observes_command("pages") {
-                self.host_pages(&seed, &tool.repository, &pages)?;
-            } else if !pages.is_dir() {
-                let mut request = Command::new(&seed);
-                request
-                    .current_dir(&self.root)
-                    .args(["resolve-install-v1", "--download-pages", &tool.repository])
-                    .arg(&pages);
-                if let Some(token) = &self.token {
-                    request.env("GITHUB_TOKEN", token);
+            match super::page_source(pages.is_dir(), self.plan.observes_command("pages")) {
+                super::PageSource::Cached => (),
+                super::PageSource::Host => self.host_pages(&seed, &tool.repository, &pages)?,
+                super::PageSource::Resolver => {
+                    let mut request = Command::new(&seed);
+                    request
+                        .current_dir(&self.root)
+                        .args(["resolve-install-v1", "--download-pages", &tool.repository])
+                        .arg(&pages);
+                    if let Some(token) = &self.token {
+                        request.env("GITHUB_TOKEN", token);
+                    }
+                    checked(&mut request, false)?;
                 }
-                checked(&mut request, false)?;
             }
             let mut inputs = fs::read_dir(&pages)?
                 .map(|entry| entry.map(|e| e.path()))
@@ -1530,6 +1982,7 @@ mod native {
             }
             Ok(())
         }
+        // verus-boundary 23cca83f637ba45c2e70b94097b0dc5d44b628f1b17f25d71345b816ad667c44 Read host files and mise output and emit recipe and receipt data for recipe, may_reuse_exact, receipt_line and selected_checksums.
         fn resolve(&mut self) -> Result<()> {
             let fixed = if super::accepts_ci_pins(
                 self.plan.selection == Selection::Receipt,
@@ -1597,10 +2050,11 @@ mod native {
                 let key = format!("http:{}", tool.command);
                 let disabled = disabled.contains(&format!("\"{key}\""));
                 let table = format!("[tools.\"{key}\"]");
-                let has_fixed = if !disabled
-                    && self.channel.is_none()
-                    && self.plan.command_lines.contains_key("fixed_table")
-                {
+                let has_fixed = if super::collect_fixed_table(
+                    disabled,
+                    self.channel.is_some(),
+                    self.plan.command_lines.contains_key("fixed_table"),
+                ) {
                     match env::var_os("CHRONO_CI_FIXED_PINS").filter(|p| !p.is_empty()) {
                         Some(path) => report_error(self.shell_step(
                             "fixed_table",
@@ -1626,7 +2080,7 @@ mod native {
                         if super::may_reuse_exact(
                             self.channel.is_some(),
                             self.plan.selection == Selection::MiseOverlay,
-                            exact_tag(&selector),
+                            super::exact_tag(selector.as_bytes()),
                         ) && local
                             .get_or_init(|| {
                                 fs::read_to_string(&pins)
@@ -1643,7 +2097,8 @@ mod native {
                         }
                     }
                 };
-                let receipt = self.plan.selection != Selection::MiseOverlay && selector != "pinned";
+                let receipt =
+                    super::receipt_line(self.plan.selection == Selection::MiseOverlay, &selector);
                 let settings = if self.plan.observes_command("version") {
                     None
                 } else {
@@ -1698,11 +2153,7 @@ mod native {
                 let expected = value(Some(self.platform))?;
                 if receipt {
                     let other = value(Some(self.other))?;
-                    let (linux, mac) = if self.platform == "linux-x64" {
-                        (&expected, &other)
-                    } else {
-                        (&other, &expected)
-                    };
+                    let (linux, mac) = super::selected_checksums(self.platform, &expected, &other);
                     let line = format!(
                         "{} = [\"{version}\", \"{linux}\", \"{mac}\"]\n",
                         tool.command
@@ -1727,24 +2178,32 @@ mod native {
             }
             Ok(())
         }
+        // verus-boundary ef83488b21242318922aec552bfea40cafe9fad81a934443ba72212f705caf48 Build the selected and remaining mise process arguments for install_commands.
         fn install(&self) -> Result<()> {
-            if !self.selected.is_empty() {
-                let mut command = self.mise();
-                command.arg("-C").arg(self.work.path()).arg("install");
-                for tool in &self.selected {
-                    command.arg(format!("http:{}@{}", tool.name, tool.version));
-                }
-                self.external("install_selected", &mut command, false)?;
-            }
-            self.external(
-                "install_remaining",
-                self.mise().arg("-C").arg(self.work.path()).arg("install"),
-                false,
-            )?;
-            Ok(())
+            super::install_commands(
+                self.selected.len(),
+                || {
+                    let mut command = self.mise();
+                    command.arg("-C").arg(self.work.path()).arg("install");
+                    for tool in &self.selected {
+                        command.arg(format!("http:{}@{}", tool.name, tool.version));
+                    }
+                    self.external("install_selected", &mut command, false)
+                        .map(|_| ())
+                },
+                || {
+                    self.external(
+                        "install_remaining",
+                        self.mise().arg("-C").arg(self.work.path()).arg("install"),
+                        false,
+                    )
+                    .map(|_| ())
+                },
+            )
         }
+        // verus-boundary 1a4ad5afa728b287f6c660c6ae185ba7dddc585af2a4a4934c91620951ccb819 Read installed paths and digests with checked_map and persist paths selected by record_selected_path.
         fn verify(&mut self) -> Result<()> {
-            for tool in &self.selected {
+            let paths = super::checked_map(&self.selected, |tool| {
                 let path = self.which(&tool.name, true)?;
                 self.verify_file(
                     &path,
@@ -1762,10 +2221,12 @@ mod native {
                         path.as_os_str().as_encoded_bytes(),
                     )?;
                 }
-                self.verified.insert(tool.name.clone(), path);
-            }
+                Ok::<_, Failure>((tool.name.clone(), path))
+            })?;
+            self.verified.extend(paths);
             Ok(())
         }
+        // verus-boundary 49665368c812de2ee6f4c2a03392cb8b376cce20a0b6fcee5169f7e257a3225e Observe live receipt inputs and apply the file operations selected by receipt_inputs_match and publication.
         fn publish(&mut self) -> Result<()> {
             if let Some(inputs) = &self.receipt_inputs {
                 let pins = self.config_dir.join("chrono-harness.toml");
@@ -1785,6 +2246,7 @@ mod native {
                     ));
                 }
             }
+            // verus-boundary f21b163a25e99079112f697f2552f8e9385bee1a975e2ffd405939d1becdaf34 Remove a native selection file, treating an already absent file as removed.
             fn remove(path: &Path) -> Result<()> {
                 match fs::remove_file(path) {
                     Ok(()) => Ok(()),
@@ -1794,53 +2256,62 @@ mod native {
             }
             validate_target(&self.root, self.plan.selection)?;
             let legacy = self.config_dir.join("zz-chrono-harness-resolved.toml");
-            if self.plan.selection == Selection::MiseOverlay {
-                if self.manifest.metadata()?.len() == 0 {
+            let size = (self.plan.selection == Selection::MiseOverlay)
+                .then(|| self.manifest.metadata().map(|m| m.len()))
+                .transpose()?;
+            let directory = self.root.join(".chrono-harness/state/tool-selection");
+            let receipt = directory.join("versions.toml");
+            match super::publication(size, self.receipt.is_empty()) {
+                super::Publish::RemoveOverlay => {
                     return if self.plan.observes_command("remove_empty") {
                         self.file_command("remove_empty", Command::new("rm").arg("-f").arg(&legacy))
                     } else {
                         remove(&legacy)
                     };
                 }
-                if self.plan.observes_command("publish") {
-                    return self.file_command(
-                        "publish",
-                        Command::new("mv").arg("-f").arg(&self.manifest).arg(legacy),
-                    );
+                super::Publish::WriteOverlay => {
+                    if self.plan.observes_command("publish") {
+                        return self.file_command(
+                            "publish",
+                            Command::new("mv").arg("-f").arg(&self.manifest).arg(legacy),
+                        );
+                    }
+                    fs::rename(&self.manifest, legacy)?;
+                    return Ok(());
                 }
-                fs::rename(&self.manifest, legacy)?;
-                return Ok(());
-            }
-            let directory = self.root.join(".chrono-harness/state/tool-selection");
-            let receipt = directory.join("versions.toml");
-            if self.receipt.is_empty() {
-                if self.plan.observes_command("remove_empty") {
-                    self.file_command("remove_empty", Command::new("rm").arg("-f").arg(&receipt))?;
-                } else {
-                    remove(&receipt)?;
+                super::Publish::RemoveReceipt => {
+                    if self.plan.observes_command("remove_empty") {
+                        self.file_command(
+                            "remove_empty",
+                            Command::new("rm").arg("-f").arg(&receipt),
+                        )?;
+                    } else {
+                        remove(&receipt)?;
+                    }
                 }
-            } else {
-                if self.plan.observes_command("selection") {
-                    self.file_command(
-                        "selection",
-                        Command::new("mkdir").arg("-p").arg(&directory),
-                    )?;
-                } else {
-                    fs::create_dir_all(&directory)?;
-                }
-                validate_target(&self.root, self.plan.selection)?;
-                let staged = self.work.path().join("versions.toml");
-                fs::write(&staged, &self.receipt)?;
-                if self.plan.observes_command("publish") {
-                    self.file_command(
-                        "publish",
-                        Command::new("mv")
-                            .arg("-f")
-                            .arg(staged)
-                            .arg(directory.join("")),
-                    )?;
-                } else {
-                    fs::rename(staged, receipt)?;
+                super::Publish::WriteReceipt => {
+                    if self.plan.observes_command("selection") {
+                        self.file_command(
+                            "selection",
+                            Command::new("mkdir").arg("-p").arg(&directory),
+                        )?;
+                    } else {
+                        fs::create_dir_all(&directory)?;
+                    }
+                    validate_target(&self.root, self.plan.selection)?;
+                    let staged = self.work.path().join("versions.toml");
+                    fs::write(&staged, &self.receipt)?;
+                    if self.plan.observes_command("publish") {
+                        self.file_command(
+                            "publish",
+                            Command::new("mv")
+                                .arg("-f")
+                                .arg(staged)
+                                .arg(directory.join("")),
+                        )?;
+                    } else {
+                        fs::rename(staged, receipt)?;
+                    }
                 }
             }
             if self.plan.observes_command("remove_legacy") {
@@ -1849,6 +2320,7 @@ mod native {
                 remove(&legacy)
             }
         }
+        // verus-boundary 4c19a10814a9ed0fc07e25190bd08037281ac702321943a5fc418362de36da07 Perform the registry and filesystem operations requested by read_registry, checked_map, executable_name and binding.
         fn bind(&self) -> Result<()> {
             if !self.plan.bind_registered {
                 return Ok(());
@@ -1923,8 +2395,8 @@ mod native {
             } else {
                 &self.programs
             };
-            for name in programs {
-                if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains('/') {
+            super::checked_map(programs, |name| {
+                if !super::executable_name(name.as_bytes()) {
                     return fail(format!(
                         "Invalid registered executable: .chrono-harness/bin/{name}"
                     ));
@@ -1936,28 +2408,35 @@ mod native {
                     ));
                 }
                 let recorded = self.work.path().join(format!("{name}.path"));
-                let path = if self.plan.observes_command("verified_path") && recorded.is_file() {
-                    use std::os::unix::ffi::OsStringExt;
-                    let mut bytes =
-                        self.external("verified_path", Command::new("cat").arg(recorded), true)?;
-                    while bytes.last() == Some(&b'\n') {
-                        bytes.pop();
+                let path = match super::binding(
+                    self.plan.observes_command("verified_path") && recorded.is_file(),
+                    name,
+                    self.plan.selection == Selection::MiseOverlay,
+                    self.plan.command_lines.contains_key("record_mise"),
+                    self.verified.get(name),
+                ) {
+                    super::Binding::Recorded => {
+                        use std::os::unix::ffi::OsStringExt;
+                        let mut bytes = self.external(
+                            "verified_path",
+                            Command::new("cat").arg(recorded),
+                            true,
+                        )?;
+                        while bytes.last() == Some(&b'\n') {
+                            bytes.pop();
+                        }
+                        PathBuf::from(OsString::from_vec(bytes))
                     }
-                    PathBuf::from(OsString::from_vec(bytes))
-                } else if name == "mise"
-                    && self.plan.selection == Selection::MiseOverlay
-                    && !self.plan.command_lines.contains_key("record_mise")
-                {
-                    let search = env::var_os("PATH").unwrap_or_default();
-                    let located = env::split_paths(&search)
-                        .map(|dir| dir.join(name))
-                        .find(|p| p.is_file())
-                        .ok_or_else(|| "missing mise executable".to_owned())?;
-                    located.canonicalize()?
-                } else if let Some(verified) = self.verified.get(name) {
-                    verified.clone()
-                } else {
-                    self.which(name, false)?
+                    super::Binding::Search => {
+                        let search = env::var_os("PATH").unwrap_or_default();
+                        let located = env::split_paths(&search)
+                            .map(|dir| dir.join(name))
+                            .find(|p| p.is_file())
+                            .ok_or_else(|| "missing mise executable".to_owned())?;
+                        located.canonicalize()?
+                    }
+                    super::Binding::Verified(path) => path.clone(),
+                    super::Binding::Which => self.which(name, false)?,
                 };
                 if self.plan.observes_command("link") {
                     self.file_command(
@@ -1967,16 +2446,18 @@ mod native {
                             .arg(path)
                             .arg(Path::new(".chrono-harness/bin").join(name)),
                     )?;
-                    continue;
+                    return Ok(());
                 }
                 let link = self.work.path().join("binding");
                 symlink(path, &link)?;
                 fs::rename(&link, destination)?;
-            }
-            Ok(())
+                Ok(())
+            })
+            .map(|_| ())
         }
     }
     impl Transaction<Step, Failure> for Installer<'_> {
+        // verus-boundary df29f0b805c334b3bd11f3ec02f5b31f33f59ca4c201a2a82d2c4f8f8cce236b Observe interruptions and invoke the one installer operation requested by run_transaction.
         fn apply(&mut self, step: Step) -> Result<bool> {
             command_status(0)?;
             match step {
@@ -2007,15 +2488,18 @@ mod native {
         #[serde(deserialize_with = "ordered_action_tools")]
         tools: Vec<ActionTool>,
     }
+    // verus-boundary 601cc8b04b3d42cdd7433c2a91b13ae6c51b7df495511bc2350018d28a2918b2 Supply serde's ordered map visitor when decoding action tool declarations.
     fn ordered_action_tools<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Vec<ActionTool>, D::Error> {
         struct Tools;
         impl<'de> serde::de::Visitor<'de> for Tools {
             type Value = Vec<ActionTool>;
+            // verus-boundary ee415cacf39c9e4b55a29e881d270de0696cc610b21768095a662e524f2752ea Write the expected TOML map type into serde's diagnostic formatter.
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("an ordered table of component tools")
             }
+            // verus-boundary 6d2ed6231343d98b5982684375286705f83bc6e2ea45a109d114d41913439194 Obtain map entries through serde MapAccess in their wire order and propagate decode failures.
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -2030,10 +2514,12 @@ mod native {
         deserializer.deserialize_map(Tools)
     }
 
+    // verus-boundary d5f74fda9347626c66dd65e62deecc9bc71e254b4793a8119247de95d79fc7df Read the named environment variable and report missing or non-Unicode input.
     fn action_env(key: &str) -> Result<String> {
         env::var(key).map_err(|_| Failure::from(format!("missing {key}")))
     }
 
+    // verus-boundary d816c05bbd7f81385af2f90cbd2e31c8d907b9c2f1c8bce5beca9ce63d90131c Read runner environment variables and translate action_platform to the recipe key or unsupported diagnostic.
     fn action_platform_key() -> Result<&'static str> {
         let os = action_env("RUNNER_OS")?;
         let arch = action_env("RUNNER_ARCH")?;
@@ -2052,6 +2538,7 @@ mod native {
         Ok(platform)
     }
 
+    // verus-boundary b6cc989153a20bd11d1592eb4f19685b478eea2ccf4693ee07d7b51ed1b5ab3c Read ordered TOML assets, fetch files through checked_map and apply component_asset, digest_matches and selected_executable.
     fn install_action_program(
         program: &str,
         contents: &str,
@@ -2078,16 +2565,13 @@ mod native {
                     .url
                     .strip_prefix(&release)
                     .ok_or("asset outside its registered release repository".to_owned())?;
-                if !suffix.split_once('/').is_some_and(|(tag, file)| {
-                    [tag, file]
-                        .iter()
-                        .all(|value| asset_identity::valid_name(value.as_bytes()))
-                }) || !asset
-                    .checksum
-                    .strip_prefix("sha256:")
-                    .is_some_and(|hash| asset_identity::valid_hex(hash.as_bytes(), 64))
-                    || !binaries.insert(row.bin.clone())
-                {
+                if !super::component_asset(
+                    suffix
+                        .split_once('/')
+                        .map(|(tag, file)| (tag.as_bytes(), file.as_bytes())),
+                    asset.checksum.strip_prefix("sha256:").map(str::as_bytes),
+                    binaries.insert(row.bin.clone()),
+                ) {
                     return fail("invalid or duplicate registered component asset");
                 }
             }
@@ -2104,7 +2588,7 @@ mod native {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| "invalid installation directory".to_owned())?;
-        for (name, asset) in selected {
+        super::checked_map(&selected, |(name, asset)| {
             let executable = directory.join(name);
             checked(
                 Command::new("curl")
@@ -2123,21 +2607,26 @@ mod native {
                 false,
             )?;
             let (actual, _) = crate::native::file_identity(&executable)?;
-            if asset.checksum != format!("sha256:{actual}") {
+            if !super::digest_matches(&asset.checksum, &format!("sha256:{actual}")) {
                 return Err(Failure {
                     status: 1,
                     message: None,
                 });
             }
             fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))?;
-        }
+            Ok(())
+        })?;
         let executable = directory.join(program);
-        let usable = asset_identity::valid_name(program.as_bytes())
-            && fs::metadata(&executable)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        let info = fs::metadata(&executable).ok();
+        let usable = super::selected_executable(
+            program.as_bytes(),
+            info.as_ref().is_some_and(fs::Metadata::is_file),
+            info.is_some_and(|m| m.permissions().mode() & 0o111 != 0),
+        );
         Ok((executable, usable))
     }
 
+    // verus-boundary 8f3247ca6f6f355a76c67d4d2d564e15e38097cc7898bb2f4b74cde089574383 Decode the action arguments and append the output files specified by action_output.
     pub fn run_action(args: &[String]) -> Result<()> {
         let [program, pin] = args else {
             return fail("expected install-component-action PROGRAM RECIPE");
@@ -2219,6 +2708,7 @@ mod native {
         run: String,
     }
 
+    // verus-boundary d835113a14e8043f586f84a12810ccbdb9a5fe69baec84e8d2604aa0a7c811de Decode the component registry into ordered maps. registration_bytes checks names, exported variables and fresh membership.
     fn registered_components(bindings: Bindings) -> Result<BTreeMap<String, ComponentBinding>> {
         let mut registry = BTreeMap::new();
         let mut variables = BTreeSet::new();
@@ -2227,15 +2717,17 @@ mod native {
                 .repository
                 .strip_prefix("chrono-harness/")
                 .ok_or_else(|| format!("unexpected component repository {}", row.repository))?;
-            if !asset_identity::valid_name(repository.as_bytes())
-                || !asset_identity::valid_name(row.program.as_bytes())
-                || !row.environment.starts_with("CHRONO_CI_")
-                || !row.environment.ends_with("_EXECUTABLE")
-                || !super::component_environment_bytes(row.environment.as_bytes())
-                || !variables.insert(row.environment.clone())
-            {
-                return fail("invalid or duplicate component registration");
-            }
+            asset_identity::require(
+                super::registration_bytes(
+                    repository.as_bytes(),
+                    row.program.as_bytes(),
+                    row.environment.as_bytes(),
+                    row.environment.starts_with("CHRONO_CI_"),
+                    row.environment.ends_with("_EXECUTABLE"),
+                    variables.insert(row.environment.clone()),
+                ),
+                || Failure::from("invalid or duplicate component registration".to_owned()),
+            )?;
             if registry.insert(row.repository.clone(), row).is_some() {
                 return fail("duplicate component repository");
             }
@@ -2243,6 +2735,7 @@ mod native {
         Ok(registry)
     }
 
+    // verus-boundary 1b3284b95b21da99ec3a92004e50ca39777546b5fb2ed8624e864b7fbb76c9aa Decode YAML and measure unique environment writes for composite_layout, selected_component, output_binding and published_environment.
     fn fixed_plan<'a>(
         action: &Composite,
         registry: &'a BTreeMap<String, ComponentBinding>,
@@ -2251,13 +2744,15 @@ mod native {
         else {
             return fail("expected fixed components followed by their environment mapping");
         };
-        if action.runs.using != "composite"
-            || publish.shell != "bash"
-            || components.is_empty()
-            || publish.env.len() != components.len()
-        {
-            return fail("invalid fixed component action structure");
-        }
+        asset_identity::require(
+            super::composite_layout(
+                &action.runs.using,
+                &publish.shell,
+                components.len(),
+                publish.env.len(),
+            ),
+            || Failure::from("invalid fixed component action structure".to_owned()),
+        )?;
         let mut ids = BTreeSet::new();
         let mut variables = BTreeSet::new();
         let mut expected_writes = BTreeSet::new();
@@ -2273,14 +2768,17 @@ mod native {
             let binding = registry
                 .get(repository)
                 .ok_or_else(|| format!("unregistered component {repository}"))?;
-            if !super::fixed_component_identity(step.id.as_bytes(), oid.as_bytes())
-                || !ids.insert(&step.id)
-                || !variables.insert(&binding.environment)
-            {
-                return fail("invalid or duplicate fixed component selection");
-            }
+            asset_identity::require(
+                super::selected_component(
+                    step.id.as_bytes(),
+                    oid.as_bytes(),
+                    ids.insert(&step.id),
+                    variables.insert(&binding.environment),
+                ),
+                || Failure::from("invalid or duplicate fixed component selection".to_owned()),
+            )?;
             let expression = format!("${{{{ steps.{}.outputs.executable }}}}", step.id);
-            if publish.env.get(&binding.environment) != Some(&expression) {
+            if !super::output_binding(publish.env.get(&binding.environment), &expression) {
                 return fail(format!(
                     "unexpected historical binding for {}",
                     binding.environment
@@ -2292,15 +2790,21 @@ mod native {
             ));
             plan.push((binding, oid.to_owned()));
         }
-        let lines = publish.run.lines().collect::<Vec<_>>();
-        if lines.len() != expected_writes.len()
-            || !lines.into_iter().all(|line| expected_writes.remove(line))
-        {
+        let expected = expected_writes.len();
+        let lines = publish
+            .run
+            .lines()
+            .inspect(|line| {
+                expected_writes.remove(*line);
+            })
+            .count();
+        if !super::published_environment(lines, expected, expected_writes.len()) {
             return fail("unsupported historical environment publication");
         }
         Ok(plan)
     }
 
+    // verus-boundary 31d068714a7a705e1ec1b8796abe0860ef9199899c4a35a95073172b813d8e33 Supply workflow reference counts and YAML lock fields to component_pin and name a failing repository.
     fn check_component_lock(
         path: &str,
         workflow: &str,
@@ -2318,64 +2822,40 @@ mod native {
         for (binding, oid) in plan {
             let key = format!("{}@{oid}", binding.repository);
             let record = &lock["dependencies"][&key];
-            let registered = uses
+            let references = uses
                 .iter()
                 .filter(|value| value.as_str() == Some(&key))
-                .count()
-                == 1;
-            let identity = match (
-                record["owner_id"].as_u64(),
-                record["repo_id"].as_u64(),
-                binding.owner_id,
-                binding.repo_id,
-            ) {
-                (Some(owner), Some(repo), Some(expected_owner), Some(expected_repo)) => {
-                    super::locked_component_repository(owner, repo, expected_owner, expected_repo)
-                }
-                _ => false,
-            };
-            if !registered
-                || !identity
-                || record
-                    .get("hostname")
-                    .is_some_and(|name| name.as_str() != Some("github.com"))
-                || record["commit"]
-                    .as_str()
-                    .and_then(|value| value.strip_prefix("sha1-"))
-                    != Some(oid)
-            {
-                return fail(format!(
-                    "component pin disagrees with the GitHub Actions lock: {}",
-                    binding.repository
-                ));
-            }
+                .count();
+            asset_identity::require(
+                super::component_pin(
+                    references,
+                    (record["owner_id"].as_u64(), record["repo_id"].as_u64()),
+                    (binding.owner_id, binding.repo_id),
+                    record
+                        .get("hostname")
+                        .is_none_or(|name| name.as_str() == Some("github.com")),
+                    record["commit"]
+                        .as_str()
+                        .and_then(|value| value.strip_prefix("sha1-")),
+                    oid,
+                ),
+                || {
+                    Failure::from(format!(
+                        "component pin disagrees with the GitHub Actions lock: {}",
+                        binding.repository
+                    ))
+                },
+            )?;
         }
         Ok(())
     }
 
+    // verus-boundary aa87f359e660ff3b931287bf9d30c95b9014534dc2a1622028375c6e89609267 Read fixed_args paths and locked action recipes, install their assets and append permitted_text output lines to GITHUB_ENV.
     pub fn run_fixed_components(args: &[String]) -> Result<()> {
-        let [
-            action_flag,
-            action_path,
-            bindings_flag,
-            bindings_path,
-            options @ ..,
-        ] = args
-        else {
-            return fail("expected install-fixed-components --action PATH --bindings PATH");
-        };
-        if action_flag != "--action" || bindings_flag != "--bindings" {
-            return fail("expected --action PATH --bindings PATH");
-        }
-        let lock = match options {
-            [] => None,
-            [lock_flag, lock_path, workflow_flag, workflow]
-                if lock_flag == "--actions-lock" && workflow_flag == "--workflow" =>
-            {
-                Some((lock_path, workflow))
-            }
-            _ => return fail("expected --actions-lock PATH --workflow WORKFLOW"),
-        };
+        let locked = super::fixed_args(args).map_err(|e| Failure::from(e.to_owned()))?;
+        let action_path = &args[1];
+        let bindings_path = &args[3];
+        let lock = locked.then(|| (&args[5], &args[7]));
         let bytes = match fs::symlink_metadata(action_path) {
             Ok(meta) if meta.is_file() => fs::read(action_path)?,
             Ok(_) => return fail("expected a regular fixed component action file"),
@@ -2428,7 +2908,7 @@ mod native {
             let path = executable
                 .to_str()
                 .ok_or("invalid component path".to_owned())?;
-            if path.contains(['\r', '\n']) {
+            if !super::permitted_text(super::TextKind::Output, path.as_bytes()) {
                 return fail("invalid component environment path");
             }
             published.push_str(&format!("{}={path}\n", binding.environment));
@@ -2441,6 +2921,7 @@ mod native {
         Ok(())
     }
 
+    // verus-boundary b678c0d24a6a935a1769c29eddf8ab2566d394a77106074e7592a253b76bb73f Read the request, platform and startup files for install_request and read_registry. Set up scratch directories and traps around run_transaction.
     pub fn run(args: &[String]) -> Result<()> {
         let Some(request) = super::install_request(args) else {
             return fail("expected install-mise --host-root ROOT --request PATH");
@@ -2450,7 +2931,10 @@ mod native {
         let input = crate::member_path(&request_root, request.member)?;
         let request_bytes = fs::read(&input)?;
         let plan: Plan = serde_json::from_slice(&request_bytes).map_err(|e| e.to_string())?;
-        if plan.bind_receipt_inputs && plan.selection != Selection::Receipt {
+        if !super::validates_request(
+            plan.bind_receipt_inputs,
+            plan.selection == Selection::Receipt,
+        ) {
             return fail("bind_receipt_inputs requires receipt selection.");
         }
         if let Some(startup) = &plan.foreign_startup {
@@ -2489,11 +2973,7 @@ mod native {
             };
             super::install_platform(&observe("-s"), &observe("-m"))
         } else {
-            match (env::consts::OS, env::consts::ARCH) {
-                ("linux", "x86_64") => super::ActionPlatform::LinuxX64,
-                ("macos", "aarch64") => super::ActionPlatform::MacArm64,
-                _ => super::ActionPlatform::Unsupported,
-            }
+            super::installation_platform(env::consts::OS, env::consts::ARCH)
         };
         let (platform, machine, other) = match selected {
             super::ActionPlatform::LinuxX64 => ("linux-x64", "linux-x86_64", "macos-arm64"),

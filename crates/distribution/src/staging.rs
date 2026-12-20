@@ -3,7 +3,7 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 verus! {
 pub open spec fn suffix_byte(b: u8, letters: bool) -> bool {
@@ -46,6 +46,65 @@ pub fn removable_stage_member(regular: bool, fixed: bool, number: Option<&[u8]>)
         None => false,
         Some(digits) => !digits.is_empty() && valid_suffix(digits, false),
     })
+}
+
+/// Compare raw directory entries without assuming OS names are UTF-8.
+fn suffix<'a>(name: &'a [u8], prefix: &[u8]) -> (tail: Option<&'a [u8]>)
+    ensures ({
+        let matches = name.len() >= prefix.len() && name@.take(prefix.len() as int) == prefix@;
+        match tail {
+            Some(rest) => matches && rest@ == name@.skip(prefix.len() as int),
+            None => !matches,
+        }
+    }),
+{
+    if name.len() < prefix.len() { return None; }
+    let (head, rest) = name.split_at(prefix.len());
+    if same_adoption_contents(head, prefix) { Some(rest) } else { None }
+}
+
+pub open spec fn stage_candidate(name: Seq<u8>) -> bool {
+    let prefix = "stage-".spec_bytes();
+    let tail = name.skip(prefix.len() as int);
+    name.len() >= prefix.len() && name.take(prefix.len() as int) == prefix
+        && tail.len() == 16 && forall|i:int| 0 <= i < 16 ==> suffix_byte(#[trigger] tail[i], true)
+}
+
+pub fn stage_name(name: &[u8]) -> (valid: bool)
+    ensures valid == stage_candidate(name@),
+{
+    match suffix(name, "stage-".as_bytes()) {
+        Some(id) => valid_stage_id(id),
+        None => false,
+    }
+}
+
+pub open spec fn numbered(name: Seq<u8>, prefix: Seq<u8>) -> bool {
+    let tail = name.skip(prefix.len() as int);
+    name.len() > prefix.len() && name.take(prefix.len() as int) == prefix
+        && forall|i:int| 0 <= i < tail.len() ==> 48 <= #[trigger] tail[i] <= 57
+}
+
+fn numbered_member(name: &[u8], prefix: &[u8]) -> (ok: bool)
+    ensures ok == numbered(name@, prefix@),
+{
+    match suffix(name, prefix) {
+        Some(id) => !id.is_empty() && removable_stage_member(true, false, Some(id)),
+        None => false,
+    }
+}
+
+pub fn stage_file(name: &[u8], regular: bool) -> (remove: bool)
+    ensures remove == (regular && (
+        name@ == "release.json".spec_bytes() || name@ == "lock".spec_bytes()
+        || name@ == "launcher".spec_bytes() || numbered(name@, "backup-".spec_bytes())
+        || numbered(name@, "payload-".spec_bytes()))),
+{
+    regular && (same_adoption_contents(name, "release.json".as_bytes())
+        || same_adoption_contents(name, "lock".as_bytes())
+        || same_adoption_contents(name, "launcher".as_bytes())
+        || numbered_member(name, "backup-".as_bytes())
+        || numbered_member(name, "payload-".as_bytes()))
 }
 
 pub fn compare_adoption(exists: bool, replace: bool) -> (compare: bool)
@@ -257,6 +316,7 @@ const PREPARED: &str = ".prepared";
 const PUBLISHING: &str = ".publishing";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 052ed1871335af9a4c9bc5c67ae35d3c5d3188d7a3703065d10a56af41b29499 Read device, inode and regular-file bits from Unix metadata for same_install_file.
 fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     asset_identity::same_install_file(
         left.is_file(),
@@ -282,6 +342,7 @@ struct WriterLock(File);
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for WriterLock {
+    // verus-boundary 9f085f69e37f3ebf75f403294e1ec1e27aaecc95c89505f3ad9a599b06cb8257 Unlock the gate's open file description when the Rust guard is dropped.
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
@@ -289,6 +350,7 @@ impl Drop for WriterLock {
 
 #[cfg(not(verus_keep_ghost))]
 impl Guard {
+    // verus-boundary 8f236953364a8e663618ce1ee11ec02b865cad6977afbfb64fa3f64e9942470e Acquire the POSIX writer lock and link its marker. same_install_file and require check a pre-existing marker.
     pub(crate) fn acquire(root: &Path) -> NativeResult<Self> {
         let marker = member_path(root, LOCK)?;
         let area = member_path(root, WORK)?;
@@ -308,18 +370,22 @@ impl Guard {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 let existing = fs::symlink_metadata(&marker).map_err(|e| e.to_string())?;
-                if !same_file(&gate.0.metadata().map_err(|e| e.to_string())?, &existing) {
-                    return Err(format!(
-                        "installation lock {}: existing owner unknown",
-                        marker.display()
-                    ));
-                }
+                asset_identity::require(
+                    same_file(&gate.0.metadata().map_err(|e| e.to_string())?, &existing),
+                    || {
+                        format!(
+                            "installation lock {}: existing owner unknown",
+                            marker.display()
+                        )
+                    },
+                )?;
             }
             Err(e) => return Err(format!("installation lock {}: {e}", marker.display())),
         }
         Ok(Self { area, gate, marker })
     }
 
+    // verus-boundary 9b5ce5288f0ed723f7672d10183b8ec5677de3fbd1f701479b9f80fe2a34bd5a Create a private directory with tempfile, take a shared OS lease and link its ownership marker.
     pub(crate) fn stage(&self) -> NativeResult<Stage> {
         let temp = tempfile::Builder::new()
             .prefix("stage-")
@@ -338,13 +404,13 @@ impl Guard {
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Guard {
+    // verus-boundary 6128db901005aeee15ae3f8f13b703843222be5db5647eb9e87897e0bb7d29c6 Read gate and marker identities on RAII release. clear_marker permits unlink only for this gate.
     fn drop(&mut self) {
-        match (self.gate.0.metadata(), fs::symlink_metadata(&self.marker)) {
-            (Ok(gate), Ok(marker)) if same_file(&gate, &marker) => {
-                let _ = fs::remove_file(&self.marker);
-            }
-            _ => {}
-        }
+        let owned = self.gate.0.metadata().and_then(|gate| {
+            fs::symlink_metadata(&self.marker).map(|marker| same_file(&gate, &marker))
+        });
+        let _ =
+            asset_identity::clear_marker(owned.unwrap_or(false), || fs::remove_file(&self.marker));
     }
 }
 
@@ -356,10 +422,12 @@ pub(crate) struct Stage {
 
 #[cfg(not(verus_keep_ghost))]
 impl Stage {
+    // verus-boundary e1eb18bea50a052f63e52f9ebe3cb54a1d3bf89eefcbad661f11a5b3d412e09c Expose the borrowed native staging path without transferring its file lease.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    // verus-boundary b92f99c2e7d04468f2757522a607490edc292121f039adbcf2662210f2c6dad2 Clone the file descriptor and make the lease survive exec only in the requested child.
     pub(crate) fn borrow(&self, command: &mut Command) -> io::Result<()> {
         let lease = self.reader.try_clone()?;
         // Only this child receives the shared stage lease. Other stages can proceed on retry.
@@ -372,6 +440,7 @@ impl Stage {
         Ok(())
     }
 
+    // verus-boundary 3183729dffd048fde960afcfd7542114d5f7a37a72cff1ec8c3264f390e021e3 Supply staged paths and open lease to run_transaction using the verified stage_steps.
     pub(crate) fn publish(self, root: &Path, entries: &[(PathBuf, String)]) -> NativeResult<()> {
         let owned = self.path.join(PREPARED);
         let publishing = self.path.join(PUBLISHING);
@@ -400,6 +469,7 @@ struct StagePublication<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::Transaction<asset_identity::StageStep, String> for StagePublication<'_> {
+    // verus-boundary 8e7f694e00fe93fe3a33bcda9b30c013d06a9b0b99f199681f10d84883e182f8 Map each stage_steps operation to filesystem renames, native publication or lease release.
     fn apply(&mut self, step: asset_identity::StageStep) -> NativeResult<bool> {
         use asset_identity::StageStep;
         match step {
@@ -437,6 +507,7 @@ struct StageDiscard<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for StageDiscard<'_> {
+    // verus-boundary 0418e4b996ee07fc81ea5518ae8eb91b0c6278a2218a5388a1f29ba95eb9a06d Bind discard_steps to metadata, directory enumeration and removal. cleanup_entry and record_entry determine inventory acceptance before any deletion.
     fn apply(&mut self, step: asset_identity::DiscardStep) -> io::Result<bool> {
         use asset_identity::DiscardStep;
         match step {
@@ -471,15 +542,10 @@ impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for Sta
                     let marker = path == self.owned;
                     let name = item.file_name();
                     let bytes = name.as_encoded_bytes();
-                    let number = bytes
-                        .strip_prefix(b"backup-")
-                        .or_else(|| bytes.strip_prefix(b"payload-"));
-                    let fixed = matches!(bytes, b"release.json" | b"lock" | b"launcher");
                     let regular = !marker && item.file_type()?.is_file();
-                    match asset_identity::cleanup_entry(marker, regular, fixed, number) {
-                        asset_identity::CleanupEntry::Marker => (),
-                        asset_identity::CleanupEntry::Preserve => return Ok(false),
-                        asset_identity::CleanupEntry::Remove => self.files.push(path),
+                    let action = asset_identity::cleanup_entry(marker, regular, bytes);
+                    if !asset_identity::record_entry(&mut self.files, path, action) {
+                        return Ok(false);
                     }
                 }
             }
@@ -496,6 +562,7 @@ impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for Sta
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 71ec5b19b7074c097a8350348ce852d70490dc369526658f2c56aa4b36980e14 Bind filesystem metadata and a lease to run_transaction for the verified discard_steps.
 fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
     let mut stage = StageDiscard {
         path,
@@ -509,45 +576,52 @@ fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 67afab0ede04d443cf0d481ca2f4623bee79612b5734626c37cbecb180684900 Observe a missing or busy gate, directory entries and inode identity for maintain_gate, count_stage and clear_marker.
 pub(crate) fn maintain(root: &Path, seconds: u64) -> NativeResult<usize> {
-    if !asset_identity::positive_retention(seconds) {
-        return Err("retention must be positive".into());
-    }
-    let area = member_path(root, WORK)?;
-    let gate = member_path(&area, "gate")?;
-    let file = match File::open(&gate) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e.to_string()),
-    };
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Ok(0),
-        Err(fs::TryLockError::Error(e)) => return Err(e.to_string()),
-    }
-    let file = WriterLock(file);
-    let mut removed = 0;
-    for entry in fs::read_dir(&area).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        if name
-            .as_encoded_bytes()
-            .strip_prefix(b"stage-")
-            .is_some_and(valid_stage_id)
-            && discard(&entry.path(), &gate, Duration::from_secs(seconds))
-                .map_err(|e| e.to_string())?
-        {
-            removed += 1;
-        }
-    }
-    let marker = member_path(root, LOCK)?;
-    match fs::symlink_metadata(&marker) {
-        Ok(meta) if same_file(&file.0.metadata().map_err(|e| e.to_string())?, &meta) => {
-            fs::remove_file(marker).map_err(|e| e.to_string())?
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    Ok(removed)
+    asset_identity::maintain_gate(
+        seconds,
+        "retention must be positive".to_owned(),
+        || {
+            let area = member_path(root, WORK)?;
+            let gate = member_path(&area, "gate")?;
+            let file = match File::open(&gate) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            match file.try_lock() {
+                Ok(()) => Ok(Some((area, gate, WriterLock(file)))),
+                Err(fs::TryLockError::WouldBlock) => Ok(None),
+                Err(fs::TryLockError::Error(e)) => Err(e.to_string()),
+            }
+        },
+        |(area, gate, file)| {
+            let removed =
+                fs::read_dir(area)
+                    .map_err(|e| e.to_string())?
+                    .try_fold(0, |removed, entry| {
+                        let entry = entry.map_err(|e| e.to_string())?;
+                        asset_identity::count_stage(
+                            removed,
+                            entry.file_name().as_encoded_bytes(),
+                            || "removed stage count overflow".to_owned(),
+                            || {
+                                discard(&entry.path(), &gate, Duration::from_secs(seconds))
+                                    .map_err(|e| e.to_string())
+                            },
+                        )
+                    })?;
+            let marker = member_path(root, LOCK)?;
+            match fs::symlink_metadata(&marker) {
+                Ok(meta) => {
+                    let owned = same_file(&file.0.metadata().map_err(|e| e.to_string())?, &meta);
+                    asset_identity::clear_marker(owned, || fs::remove_file(marker))
+                        .map_err(|e| e.to_string())?
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            Ok(removed)
+        },
+    )
 }

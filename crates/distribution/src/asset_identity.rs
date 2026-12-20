@@ -20,7 +20,7 @@ mod staging;
 use crate::staging;
 pub use staging::{
     InstallPublication, compare_adoption, publish_install, removable_stage_member, reuse_payload,
-    same_adoption_contents, valid_stage_id,
+    same_adoption_contents, stage_file, stage_name, valid_stage_id,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -101,13 +101,10 @@ pub fn https_source(suffix: Option<&[u8]>, curl: &str) -> (ok: bool)
     true
 }
 
-pub fn launcher_template() -> &'static str {
-    include_str!("../../../assets/distribution/bootstrap.sh")
-}
+pub const LAUNCHER_TEMPLATE: &'static str = include_str!("../../../assets/distribution/bootstrap.sh");
 
 /// Emit this body only where the published legacy invocation must be preserved.
-pub fn legacy_launcher_commands() -> &'static str {
-    r##"adopt_manifest() {
+pub const LEGACY_LAUNCHER_COMMANDS: &'static str = r##"adopt_manifest() {
     fetch release.json "$bootstrap_tmp/release.json"
     verify "$bootstrap_tmp/release.json" "$manifest_sha256" "$manifest_size"
     set -- "$installer" adopt --host-root "$host_root" --manifest "$bootstrap_tmp/release.json"
@@ -123,8 +120,7 @@ pub fn legacy_launcher_commands() -> &'static str {
 
 install_tools() {
     "$installer" install --host-root "$host_root"
-}"##
-}
+}"##;
 
 /// The six accepted uname results map to four release platform keys.
 pub fn launcher_platform(os: &str, arch: &str) -> (platform: Option<&'static str>)
@@ -185,6 +181,73 @@ pub fn launcher_steps(bound_lock: bool) -> (steps: [&'static str; 3])
 {
     if bound_lock { ["verify_lock", "prepare_installer", "install_tools"] }
     else { ["prepare_installer", "adopt_manifest", "install_tools"] }
+}
+
+pub fn http_platform(os:&str, arch:&str) -> (out:Option<(&'static str,&'static str)>)
+    ensures out == if os@ == "linux"@ && arch@ == "x86_64"@ { Some(("linux-x64","linux-x86_64")) }
+        else if os@ == "linux"@ && arch@ == "aarch64"@ { Some(("linux-arm64","linux-aarch64")) }
+        else if os@ == "macos"@ && arch@ == "aarch64"@ { Some(("macos-arm64","macos-aarch64")) }
+        else if os@ == "macos"@ && arch@ == "x86_64"@ { Some(("macos-x64","macos-x86_64")) }
+        else { None },
+{
+    proof {reveal_strlit("linux");reveal_strlit("macos");reveal_strlit("aarch64");reveal_strlit("x86_64");}
+    if os == "linux" && arch == "x86_64" {Some(("linux-x64","linux-x86_64"))}
+    else if os == "linux" && arch == "aarch64" {Some(("linux-arm64","linux-aarch64"))}
+    else if os == "macos" && arch == "aarch64" {Some(("macos-arm64","macos-aarch64"))}
+    else if os == "macos" && arch == "x86_64" {Some(("macos-x64","macos-x86_64"))}
+    else {None}
+}
+
+pub fn destination_file(present:bool, regular:bool) -> (ok:bool)
+    ensures ok == (!present || regular),
+{ !present || regular }
+
+pub fn installed_identity(before:(u64,u64), after:(u64,u64), expected:&str, observed:&str) -> (ok:bool)
+    ensures ok == (before == after && expected@ == observed@),
+{ before.0 == after.0 && before.1 == after.1 && expected == observed }
+
+pub fn exact_pin(version:Option<&str>, expected:&str) -> (ok:bool)
+    ensures ok == (version matches Some(v) && v@ == expected@),
+{ match version {Some(v) => v == expected, None => false} }
+
+pub fn overlap(inside:bool, contains:bool) -> (conflict:bool)
+    ensures conflict == (inside || contains),
+{ inside || contains }
+
+pub fn missing_path(link:bool, parent:bool, name:bool) -> (error:Option<&'static str>)
+    ensures error == if link { Some("unresolvable symbolic link") } else if !parent { Some("invalid installation root") }
+        else if !name { Some("invalid installation component") } else { None },
+{
+    if link { Some("unresolvable symbolic link") } else if !parent { Some("invalid installation root") }
+    else if !name { Some("invalid installation component") } else { None }
+}
+
+pub fn handoff(kind:&str) -> (choice:SourceMode)
+    ensures choice == if kind@ == "directory"@ { SourceMode::Directory }
+        else if kind@ == "https"@ {SourceMode::Https} else {SourceMode::Invalid},
+{
+    if kind == "directory" {SourceMode::Directory}
+    else if kind == "https" {SourceMode::Https} else {SourceMode::Invalid}
+}
+
+pub fn verifier_separator(words:&[String]) -> (stop:Option<usize>)
+    ensures match stop {
+        Some(n) => 0 < n < words.len() && words[0]@ == "fetch-published"@ && words[n as int]@ == "--"@
+            && forall|j:int| 1 <= j < n ==> #[trigger] words[j]@ != "--"@,
+        None => words.len() == 0 || words[0]@ != "fetch-published"@
+            || forall|j:int| 1 <= j < words.len() ==> #[trigger] words[j]@ != "--"@,
+    },
+{
+    if words.is_empty() || words[0].as_str() != "fetch-published" {return None;}
+    let mut i = 1usize;
+    while i < words.len()
+        invariant 1 <= i <= words.len(), words[0]@ == "fetch-published"@, forall|j:int| 1 <= j < i ==> #[trigger] words[j]@ != "--"@,
+        decreases words.len()-i,
+    {
+        if words[i].as_str() == "--" {return Some(i);}
+        i += 1;
+    }
+    None
 }
 
 pub enum SourceMode { Directory, Https, Invalid }
@@ -439,6 +502,96 @@ pub fn retry_expired_redirect(exit: i32, http: &str, attempt: u8) -> (retry: boo
     exit == 22 && same_text(http, "618") && 1 <= attempt && attempt < 3
 }
 
+pub enum Download { Done, Retry, Fail }
+
+/// A request reports curl's outcome. Only a 618 redirect on an earlier
+/// attempt may cause another request, always with cache bypass enabled.
+pub trait Transport<E> {
+    spec fn requests(&self) -> Seq<(u8, bool, Result<(),(E,i32,String)>)>;
+    fn request(&mut self, attempt:u8, refresh:bool) -> (out:Result<(),(E,i32,String)>)
+        requires 1 <= attempt <= 3, refresh == (attempt > 1),
+        ensures final(self).requests() == old(self).requests().push((attempt, refresh, out));
+}
+
+pub open spec fn retried<E>(row:(u8,bool,Result<(),(E,i32,String)>), number:int) -> bool {
+    row.0 == number && row.1 == (number > 1) && (row.2 matches Err((_,code,http)) && code == 22 && http@ == "618"@)
+}
+
+pub fn download_attempts<E,T:Transport<E>>(io:&mut T) -> (out:Result<(),E>)
+    ensures ({
+        let start = old(io).requests().len() as int;
+        let log = final(io).requests();
+        let count = log.len() - start;
+        &&& log.take(start) == old(io).requests()
+        &&& 1 <= count <= 3
+        &&& forall|i:int| 0 <= i < count-1 ==> retried(#[trigger] log[start+i],i+1)
+        &&& log.last().0 == count
+        &&& log.last().1 == (count > 1)
+        &&& match log.last().2 {
+            Ok(()) => out == Ok::<(),E>(()),
+            Err((error,code,http)) => out == Err::<(),E>(error) && (count == 3 || code != 22 || http@ != "618"@),
+        }
+    }),
+{
+    let ghost start = io.requests().len() as int;
+    let mut attempt = 1u8;
+    loop
+        invariant start == old(io).requests().len(), 1 <= attempt <= 3, io.requests().len() == start + attempt - 1,
+            io.requests().take(start) == old(io).requests(),
+            forall|i:int| 0 <= i < attempt-1 ==> retried(#[trigger] io.requests()[start+i],i+1),
+        decreases 4 - attempt,
+    {
+        let ghost prior = io.requests();
+        let response = io.request(attempt,attempt > 1);
+        assert(io.requests().take(start) =~= prior.take(start));
+        assert(forall|i:int| 0 <= i < attempt-1 ==> retried(#[trigger] io.requests()[start+i],i+1));
+        match response {
+            Ok(()) => return Ok(()),
+            Err((error,code,http)) => {
+                if !matches!(download_result(false,code,http.as_str(),attempt),Download::Retry) { return Err(error); }
+                assert(retried(io.requests().last(),attempt as int));
+                attempt += 1;
+            }
+        }
+    }
+}
+
+pub fn download_result(success: bool, code: i32, http: &str, attempt: u8) -> (out: Download)
+    ensures (out is Done) == success,
+        (out is Retry) == (!success && code == 22 && http@ == "618"@ && 1 <= attempt < 3),
+        (out is Fail) == (!success && !(code == 22 && http@ == "618"@ && 1 <= attempt < 3)),
+{
+    if success { Download::Done }
+    else if retry_expired_redirect(code,http,attempt) { Download::Retry }
+    else { Download::Fail }
+}
+
+pub enum Expected<'a,D> { Hash(&'a str), Document(D) }
+
+pub fn expectation<'a>(hash: Option<&'a str>, path: Option<&'a str>) -> (out: Option<Expected<'a,&'a str>>)
+    ensures match (hash,path) {
+        (Some(h),None) => if h.spec_bytes().len() == 64
+            && (forall|i:int| 0 <= i < 64 ==> hex_digit(#[trigger] h.spec_bytes()[i]))
+            { out == Some(Expected::<&str>::Hash(h)) } else { out is None },
+        (None,Some(p)) => out == Some(Expected::Document(p)),
+        _ => out is None,
+    },
+{
+    match (hash,path) {
+        (Some(h),None) if valid_hex(h.as_bytes(),64) => Some(Expected::Hash(h)),
+        (None,Some(p)) => Some(Expected::Document(p)),
+        _ => None,
+    }
+}
+
+pub fn published_tag(draft: bool, actual:&str, requested:&str) -> (found:bool)
+    ensures found == (!draft && actual@ == requested@),
+{ !draft && same_text(actual,requested) }
+
+pub fn unique_upload(duplicate: bool, state: &str) -> (ok:bool)
+    ensures ok == (!duplicate && state@ == "uploaded"@),
+{ !duplicate && same_text(state,"uploaded") }
+
 /// Only the pinned platform URL and a destination owned exclusively by the component are eligible.
 pub fn managed_member(member: bool, reserved: bool, pinned: &str, expected: &str) -> (accept: bool)
     ensures accept == (member && !reserved && pinned@ == expected@),
@@ -449,17 +602,69 @@ pub fn managed_member(member: bool, reserved: bool, pinned: &str, expected: &str
 /// Inspected in directory order; no deletion starts until every member was accepted.
 pub enum CleanupEntry { Marker, Remove, Preserve }
 
-pub fn cleanup_entry(marker: bool, regular: bool, fixed: bool, number: Option<&[u8]>)
-    -> (action: CleanupEntry)
+pub fn cleanup_entry(marker: bool, regular: bool, name: &[u8]) -> (action: CleanupEntry)
     ensures (action is Marker) == marker,
-        (action is Remove) == (!marker && regular && (fixed || match number {
-            Some(n) => n.len() > 0 && forall|i:int| 0 <= i < n.len() ==> 48 <= #[trigger] n[i] <= 57,
-            None => false,
-        })),
+        (action is Remove) == (!marker && regular && (
+            name@ == "release.json".spec_bytes() || name@ == "lock".spec_bytes()
+            || name@ == "launcher".spec_bytes() || staging::numbered(name@, "backup-".spec_bytes())
+            || staging::numbered(name@, "payload-".spec_bytes()))),
 {
     if marker { CleanupEntry::Marker }
-    else if removable_stage_member(regular,fixed,number) { CleanupEntry::Remove }
+    else if stage_file(name,regular) { CleanupEntry::Remove }
     else { CleanupEntry::Preserve }
+}
+
+/// Only a marker observed as our gate may be unlinked.
+pub fn clear_marker<E,F>(owned: bool, unlink: F) -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<(),E>,
+    requires unlink.requires(()),
+    ensures if owned { unlink.ensures((),out) } else { out == Ok::<(),E>(()) },
+{
+    if owned { unlink() } else { Ok(()) }
+}
+
+/// Inventory must finish before any file can be removed.
+pub fn record_entry<T>(files: &mut Vec<T>, item:T, action:CleanupEntry) -> (proceed:bool)
+    ensures proceed == !(action is Preserve),
+        final(files)@ == if action is Remove { old(files)@.push(item) } else { old(files)@ },
+{
+    match action {
+        CleanupEntry::Marker => true,
+        CleanupEntry::Preserve => false,
+        CleanupEntry::Remove => { files.push(item); true }
+    }
+}
+
+/// A missing or busy gate yields no work. An acquisition error is not an empty inventory.
+pub fn maintain_gate<G,E,A,W>(seconds: u64, invalid: E, acquire: A, work: W)
+    -> (out: Result<usize,E>)
+    where A: FnOnce() -> Result<Option<G>,E>, W: FnOnce(G) -> Result<usize,E>,
+    requires acquire.requires(()), forall|gate:G| work.requires((gate,)),
+    ensures if seconds == 0 { out == Err::<usize,E>(invalid) } else {
+        ||| (out == Ok::<usize,E>(0) && acquire.ensures((), Ok::<Option<G>,E>(None)))
+        ||| (exists|e:E| out == Err::<usize,E>(e) && acquire.ensures((), Err::<Option<G>,E>(e)))
+        ||| (exists|gate:G| acquire.ensures((), Ok::<Option<G>,E>(Some(gate))) && work.ensures((gate,),out))
+    },
+{
+    if !positive_retention(seconds) { return Err(invalid); }
+    match acquire()? { None => Ok(0), Some(gate) => work(gate) }
+}
+
+/// Preserve non-stage names, including malformed bytes. Only completed removals count.
+pub fn count_stage<E,F,H>(before: usize, name: &[u8], overflow: H, discard: F)
+    -> (out: Result<usize,E>)
+    where F: FnOnce() -> Result<bool,E>, H: FnOnce() -> E,
+    requires discard.requires(()), overflow.requires(()),
+    ensures if !staging::stage_candidate(name@) { out == Ok::<usize,E>(before) } else {
+        ||| (discard.ensures((), Ok::<bool,E>(false)) && out == Ok::<usize,E>(before))
+        ||| (discard.ensures((), Ok::<bool,E>(true)) && if before == usize::MAX {
+            out matches Err(e) && overflow.ensures((), e)
+        } else { out == Ok::<usize,E>((before + 1) as usize) })
+        ||| (exists|e:E| out == Err::<usize,E>(e) && discard.ensures((), Err::<bool,E>(e)))
+    },
+{
+    if !stage_name(name) || !discard()? { return Ok(before); }
+    if before == usize::MAX { Err(overflow()) } else { Ok(before + 1) }
 }
 
 pub fn positive_retention(seconds: u64) -> (ok: bool)
@@ -783,6 +988,81 @@ pub fn valid_asset_identity(digest: &[u8], size: u64) -> (valid: bool)
         && forall|i: int| 0 <= i < digest.len() ==> hex_digit(#[trigger] digest[i])),
 {
     size > 0 && valid_hex(digest, 64)
+}
+
+/// A failed check returns exactly the diagnostic produced for that observation.
+pub fn require<E,F>(accepted: bool, error:F) -> (out: Result<(),E>)
+    where F: FnOnce() -> E,
+    requires error.requires(()),
+    ensures if accepted { out == Ok::<(),E>(()) }
+        else { out matches Err(e) && error.ensures((),e) },
+{
+    if accepted { Ok(()) } else { Err(error()) }
+}
+
+/// Both the path before opening and the open handle must denote regular files.
+pub fn regular_file(regular: bool) -> (out: Result<(), &'static str>)
+    ensures if regular { out == Ok::<(),&str>(()) }
+        else { out matches Err(e) && e@ == "not a regular input file"@ },
+{
+    if regular { Ok(()) } else { Err("not a regular input file") }
+}
+
+pub fn declared_name(raw: &[u8]) -> (out: Result<(), &'static str>)
+    ensures if release_name(raw@) { out == Ok::<(),&str>(()) }
+        else { out matches Err(e) && e@ == "invalid release name"@ },
+{
+    if valid_name(raw) { Ok(()) } else { Err("invalid release name") }
+}
+
+pub fn checked_identity(expected: &String, size: u64, seen: &String, bytes: u64)
+    -> (out: Result<(), &'static str>)
+    ensures if expected@ == seen@ && size == bytes { out == Ok::<(),&str>(()) }
+        else { out matches Err(e) && e@ == "integrity mismatch"@ },
+{
+    if matches_observed_asset(expected, size, seen, bytes) { Ok(()) } else { Err("integrity mismatch") }
+}
+
+pub enum AssetFault { Name, Identity }
+
+/// An invalid name is reported before the declared payload is inspected.
+pub fn admit_asset(file: &[u8], digest: &[u8], size: u64) -> (result: Result<(),AssetFault>)
+    ensures ({
+        let identity = size > 0 && digest.len() == 64
+            && forall|i: int| 0 <= i < digest.len() ==> hex_digit(#[trigger] digest[i]);
+        if !release_name(file@) { result == Err::<(),AssetFault>(AssetFault::Name) }
+        else if !identity { result == Err::<(),AssetFault>(AssetFault::Identity) }
+        else { result == Ok::<(),AssetFault>(()) }
+    }),
+{
+    if !valid_name(file) { return Err(AssetFault::Name); }
+    if !valid_asset_identity(digest, size) { return Err(AssetFault::Identity); }
+    Ok(())
+}
+
+/// The first platform fixes the ordered member list for the rest of this manifest.
+pub fn check_members<'a>(missing: bool, prior: Option<Vec<&'a String>>, names: Vec<&'a String>)
+    -> (result: Result<Vec<&'a String>, &'static str>)
+    ensures if missing {
+        result matches Err(e) && e@ == "release has no installer"@
+    } else {
+        match prior {
+            None => result == Ok::<Vec<&String>,&str>(names),
+            Some(first) => if first.len() == names.len()
+                && (forall|i:int| 0 <= i < first.len() ==> (#[trigger] first[i])@ == names[i]@)
+            { result == Ok::<Vec<&String>,&str>(first) }
+            else { result matches Err(e) && e@ == "platform release members differ"@ },
+        }
+    },
+{
+    if missing { return Err("release has no installer"); }
+    match prior {
+        Some(first) => {
+            if !same_platform_members(&first, &names) { return Err("platform release members differ"); }
+            Ok(first)
+        }
+        None => Ok(names),
+    }
 }
 
 /// Compare the declared asset with the digest and byte count from the same read.

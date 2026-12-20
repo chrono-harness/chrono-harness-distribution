@@ -48,6 +48,14 @@
       "root": "crates/distribution-tests",
       "tests_for": "distribution",
       "actions": {
+        "contracts": {
+          "operation": "validate.distribution-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        },
         "verify_asset_identity_tests": {
           "operation": "verify.distribution-asset-identity-tests",
           "tool": "verus",
