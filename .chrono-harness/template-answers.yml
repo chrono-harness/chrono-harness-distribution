@@ -97,7 +97,7 @@ roadmap_actions_lock: false
 strict_host_adapters: {}
 tool_install_channels: pinned
 tool_versions:
-    chrono-ci: v0.2.1
+    chrono-ci: v0.2.2
     chrono-diagnostics: v0.1.9
     chrono-harness: v0.2.0
     chrono-host-bootstrap: v0.2.0
