@@ -812,6 +812,39 @@ pub fn valid_asset_identity(digest: &[u8], size: u64) -> (valid: bool)
     size > 0 && valid_hex(digest, 64)
 }
 
+/// A failed check returns exactly the diagnostic produced for that observation.
+pub fn require<E,F>(accepted: bool, error:F) -> (out: Result<(),E>)
+    where F: FnOnce() -> E,
+    requires error.requires(()),
+    ensures if accepted { out == Ok::<(),E>(()) }
+        else { out matches Err(e) && error.ensures((),e) },
+{
+    if accepted { Ok(()) } else { Err(error()) }
+}
+
+/// Both the path before opening and the open handle must denote regular files.
+pub fn regular_file(regular: bool) -> (out: Result<(), &'static str>)
+    ensures if regular { out == Ok::<(),&str>(()) }
+        else { out matches Err(e) && e@ == "not a regular input file"@ },
+{
+    if regular { Ok(()) } else { Err("not a regular input file") }
+}
+
+pub fn declared_name(raw: &[u8]) -> (out: Result<(), &'static str>)
+    ensures if release_name(raw@) { out == Ok::<(),&str>(()) }
+        else { out matches Err(e) && e@ == "invalid release name"@ },
+{
+    if valid_name(raw) { Ok(()) } else { Err("invalid release name") }
+}
+
+pub fn checked_identity(expected: &String, size: u64, seen: &String, bytes: u64)
+    -> (out: Result<(), &'static str>)
+    ensures if expected@ == seen@ && size == bytes { out == Ok::<(),&str>(()) }
+        else { out matches Err(e) && e@ == "integrity mismatch"@ },
+{
+    if matches_observed_asset(expected, size, seen, bytes) { Ok(()) } else { Err("integrity mismatch") }
+}
+
 pub enum AssetFault { Name, Identity }
 
 /// An invalid name is reported before the declared payload is inspected.

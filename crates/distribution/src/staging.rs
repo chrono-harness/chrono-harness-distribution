@@ -316,6 +316,7 @@ const PREPARED: &str = ".prepared";
 const PUBLISHING: &str = ".publishing";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 052ed1871335af9a4c9bc5c67ae35d3c5d3188d7a3703065d10a56af41b29499 Read device, inode and regular-file bits from Unix metadata for same_install_file.
 fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     asset_identity::same_install_file(
         left.is_file(),
@@ -341,6 +342,7 @@ struct WriterLock(File);
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for WriterLock {
+    // verus-boundary 9f085f69e37f3ebf75f403294e1ec1e27aaecc95c89505f3ad9a599b06cb8257 Unlock the gate's open file description when the Rust guard is dropped.
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
@@ -379,6 +381,7 @@ impl Guard {
         Ok(Self { area, gate, marker })
     }
 
+    // verus-boundary 9b5ce5288f0ed723f7672d10183b8ec5677de3fbd1f701479b9f80fe2a34bd5a Create a private directory with tempfile, take a shared OS lease and link its ownership marker.
     pub(crate) fn stage(&self) -> NativeResult<Stage> {
         let temp = tempfile::Builder::new()
             .prefix("stage-")
@@ -415,10 +418,12 @@ pub(crate) struct Stage {
 
 #[cfg(not(verus_keep_ghost))]
 impl Stage {
+    // verus-boundary e1eb18bea50a052f63e52f9ebe3cb54a1d3bf89eefcbad661f11a5b3d412e09c Expose the borrowed native staging path without transferring its file lease.
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
+    // verus-boundary b92f99c2e7d04468f2757522a607490edc292121f039adbcf2662210f2c6dad2 Clone the file descriptor and make the lease survive exec only in the requested child.
     pub(crate) fn borrow(&self, command: &mut Command) -> io::Result<()> {
         let lease = self.reader.try_clone()?;
         // Only this child receives the shared stage lease. Other stages can proceed on retry.
@@ -431,6 +436,7 @@ impl Stage {
         Ok(())
     }
 
+    // verus-boundary 3183729dffd048fde960afcfd7542114d5f7a37a72cff1ec8c3264f390e021e3 Supply staged paths and open lease to run_transaction using the verified stage_steps.
     pub(crate) fn publish(self, root: &Path, entries: &[(PathBuf, String)]) -> NativeResult<()> {
         let owned = self.path.join(PREPARED);
         let publishing = self.path.join(PUBLISHING);
@@ -459,6 +465,7 @@ struct StagePublication<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::Transaction<asset_identity::StageStep, String> for StagePublication<'_> {
+    // verus-boundary 8e7f694e00fe93fe3a33bcda9b30c013d06a9b0b99f199681f10d84883e182f8 Map each stage_steps operation to filesystem renames, native publication or lease release.
     fn apply(&mut self, step: asset_identity::StageStep) -> NativeResult<bool> {
         use asset_identity::StageStep;
         match step {
@@ -551,6 +558,7 @@ impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for Sta
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 71ec5b19b7074c097a8350348ce852d70490dc369526658f2c56aa4b36980e14 Bind filesystem metadata and a lease to run_transaction for the verified discard_steps.
 fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
     let mut stage = StageDiscard {
         path,

@@ -444,15 +444,18 @@ mod native {
     type Result<T> = std::result::Result<T, Failure>;
 
     impl From<String> for Failure {
+        // verus-boundary 5907e9bc1f3bb12e81166820ec171306257139a7a63dbe00851a29208d24c249 Adapt Rust From<String> to diagnostic, which supplies the failure status and preserves the text.
         fn from(message: String) -> Self {
             super::diagnostic(message)
         }
     }
     impl From<io::Error> for Failure {
+        // verus-boundary ad57e1e31ff7d1ccd96142cc278a87d50c4e6b7276c9977655a54c9a0a5ef3f4 Render the native io::Error for the installer's diagnostic conversion.
         fn from(error: io::Error) -> Self {
             error.to_string().into()
         }
     }
+    // verus-boundary c53365c1b49dae2098adc64b1393c6ce77db4b33fe24b0b52911d26a632dd2a1 Convert a native Into<String> diagnostic to the caller's generic error type.
     fn fail<T>(message: impl Into<String>) -> Result<T> {
         Err(message.into().into())
     }
@@ -498,6 +501,7 @@ mod native {
     }
 
     impl super::StartupFiles<Failure> for SourceFiles<'_> {
+        // verus-boundary ae3cea1ad4b0e0bc9e78b88177a68e92ca2348fc7dc7068f308adcb541a51299 Read the next startup file observation for check_startup_files.
         fn next(&mut self) -> Option<Result<()>> {
             let site = self.sites.next()?;
             Some(self.open(site))
@@ -544,6 +548,7 @@ mod native {
     }
 
     impl Plan {
+        // verus-boundary 12c40388f0cb1e6f3d95763fe1b5df82bc0f2447e47fc647419ba013292beaf7 Observe the deserialized plan mode and command line table for observe_initial_command.
         fn observes_command(&self, name: &str) -> bool {
             super::observe_initial_command(
                 self.selection == Selection::HostReceipt,
@@ -752,6 +757,7 @@ mod native {
         tools: Option<RegisteredTools>,
     }
 
+    // verus-boundary 312f9c796adb7bbb99b51632dd94c0d53213cfb2562d25efd39220c378d14139 Name the serde_json value variant for jq-compatible diagnostics.
     fn json_kind(value: &serde_json::Value) -> &'static str {
         use serde_json::Value::*;
         match value {
@@ -764,6 +770,7 @@ mod native {
         }
     }
 
+    // verus-boundary 08fbbcca08cc7a50ed518ada6cca3015c685f3173da61d4529997a79dd1263ce Deserialize HostRegistry, retain source line numbers and return the result of require_registered.
     fn registered_programs(source: &str, selected: &str) -> Result<Vec<String>> {
         let registry: HostRegistry = serde_json::from_str(source).map_err(|e| e.to_string())?;
         require_registered(registered_tools(
@@ -835,6 +842,7 @@ mod native {
         Ok((selected.to_owned(), source))
     }
 
+    // verus-boundary e70d4224c1d5811618dc2a7466c96a6740c756821a08180fcf292191036285a0 Run jq at its original script location and decode its UTF-8 stdout without trailing newlines.
     fn registry_output(root: &Path, args: &[&str], line: u64) -> Result<String> {
         let out = checked_output(shell_output(
             root,
@@ -934,10 +942,12 @@ mod native {
         registered_programs(&contents, &relative)
     }
 
+    // verus-boundary 06baa29f128f40808b9705462a2988de4b8aa60af33a731d03c6b08e39d7f822 Supply the inherited OS stdin handle to checked_input.
     fn checked(command: &mut Command, capture: bool) -> Result<Vec<u8>> {
         checked_input(command, capture, Stdio::inherit())
     }
 
+    // verus-boundary a8f79b8be72d5e681b82fd4fe8455a59d8fc61707b101a725063efc852a0b47c Bind std::process streams, spawn the process and pass its collected output to checked_output.
     fn checked_input(command: &mut Command, capture: bool, stdin: Stdio) -> Result<Vec<u8>> {
         command.stderr(Stdio::inherit()).stdin(stdin);
         command.stdout(if capture {
@@ -951,6 +961,7 @@ mod native {
     // Signal handlers only set this flag. Diagnostics, waits and cleanup run on the main thread.
     static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+    // verus-boundary 8dc8e2c5771cc47b8b759b90d2381b645375387defcb965aeafebc40629bb98e Store the signal observation in the atomic flag from the OS signal handler.
     extern "C" fn interrupt_install(_: libc::c_int) {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -958,6 +969,7 @@ mod native {
     struct InstallTraps(Vec<(libc::c_int, libc::sigaction)>);
 
     impl InstallTraps {
+        // verus-boundary a40e4ac1f6d6d96c5cd57a03e71d5b4d89d2295c552f80965a1e0ffa1acc75b9 Install POSIX signal handlers and retain each prior disposition, preserving inherited SIG_IGN.
         fn install() -> Result<Self> {
             let mut traps = Self(Vec::new());
             for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
@@ -986,6 +998,7 @@ mod native {
     }
 
     impl Drop for InstallTraps {
+        // verus-boundary da80d6bd945863ad36a4b561a7eb647fc971875fddfada621c7297a114ca0426 Restore saved sigaction structures in reverse installation order on native scope exit.
         fn drop(&mut self) {
             for (signal, previous) in self.0.drain(..).rev() {
                 // Each action was read from this signal before installing the temporary trap.
@@ -996,18 +1009,22 @@ mod native {
         }
     }
 
+    // verus-boundary 9aeff10e83645843f3cbbf8818c129d324e591cdfc81f71e9698a6e047ef1b66 Read and clear the shared signal flag with one atomic swap.
     fn take_interrupt() -> bool {
         INTERRUPTED.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
+    // verus-boundary 6cfcb74eabda07515d89c797a3312d4039ecb79010bd73a0576c282fea290036 Read the native interrupt flag at the command boundary for result_status.
     fn command_status(status: u8) -> Result<()> {
         super::result_status(take_interrupt(), status)
     }
 
+    // verus-boundary 7f4cd10fa61ef2cbc7c1c7de779580164accb79cfaeb9ab53295e0bc522570be Observe the Unix exit code or terminating signal and pass both to process_code.
     fn child_status(output: &std::process::Output) -> u8 {
         super::process_code(output.status.code(), output.status.signal())
     }
 
+    // verus-boundary 8751ade7f3b1d95a9d978b995f610c46994351ce71c0757f3cff8d0b3d1d785e Expose captured stdout after result_status accepts the observed process result.
     fn checked_output(output: std::process::Output) -> Result<Vec<u8>> {
         command_status(child_status(&output))?;
         Ok(output.stdout)
@@ -1023,6 +1040,7 @@ mod native {
         }
     }
 
+    // verus-boundary a80907a3b41f21fe776103a63ebaec3af3bfc023c7185e5877b31aa63aaa8573 Supply inherited stdin for execution at a registered shell source location.
     fn shell_output(
         root: &Path,
         command: &mut Command,
@@ -1032,6 +1050,7 @@ mod native {
         shell_input(root, command, source_line, None, capture, Stdio::inherit())
     }
 
+    // verus-boundary cccc074c9e89f07c301ecc32841aeaaad655158ec86baa20b9c0c45ab4bcd4f0 Read the current native environment and stream handles for shell_io.
     fn shell_input(
         root: &Path,
         command: &mut Command,
@@ -1117,6 +1136,7 @@ mod native {
         Host(PathBuf),
     }
     impl ScratchDirectory {
+        // verus-boundary 2d1f43a876964f64c00d8687a211ab7a44da5f1331c2df4f292ef7708b036c75 Borrow the filesystem path from either a TempDir handle or a host-created path.
         fn path(&self) -> &Path {
             match self {
                 Self::Native(temp) => temp.path(),
@@ -1165,6 +1185,7 @@ mod native {
         }
     }
 
+    // verus-boundary c07c1ef84c1754012fa0dddec6493ab61cd380b8efac3c1477126f39dcfeb7d2 Emit the optional diagnostic once to stderr and return the error without that message.
     fn report_error<T>(result: Result<T>) -> Result<T> {
         result.map_err(|mut failure| {
             if let Some(message) = failure.message.take() {
@@ -1241,6 +1262,7 @@ mod native {
     }
 
     impl Installer<'_> {
+        // verus-boundary 44d9e356f794f6027667300bbfda61c317e723e4ae42032487761fd57e7fea39 Construct the mise process with the host root, ignored and trusted configuration paths.
         fn mise(&self) -> Command {
             let mut command = Command::new("mise");
             command
@@ -1259,6 +1281,7 @@ mod native {
             }
             self.host_command("mise", &args, self.plan.mise_settings_line)
         }
+        // verus-boundary ee59cf5c8ba9094d30bdd80a93bb6f58b1a270a849e2e4b58351fe993ffa37cd Bind host argv and source location to captured shell_output and decode its status.
         fn host_command(&self, name: &str, args: &[&str], line: Option<u64>) -> Result<Vec<u8>> {
             checked_output(shell_output(
                 &self.root,
@@ -1267,6 +1290,7 @@ mod native {
                 true,
             )?)
         }
+        // verus-boundary 8f07cc176ca8c74f47cfd1f7e732097eebc9a6b18f21609e6f28100353f963dc Run the file command with inherited streams and propagate checked_output errors.
         fn file_command(&self, step: &str, command: &mut Command) -> Result<()> {
             checked_output(self.shell_step(step, command, false)?)?;
             Ok(())
@@ -1295,6 +1319,7 @@ mod native {
             )
         }
 
+        // verus-boundary e1985c170d8ff7bedeb15a43997ef232bd082ce779fb0c4980dc3c64abbd11ad Populate the child process environment with the host's exported mise paths.
         fn export_to(&self, command: &mut Command) {
             if self.environment_exported {
                 command
@@ -2069,15 +2094,18 @@ mod native {
         #[serde(deserialize_with = "ordered_action_tools")]
         tools: Vec<ActionTool>,
     }
+    // verus-boundary 601cc8b04b3d42cdd7433c2a91b13ae6c51b7df495511bc2350018d28a2918b2 Supply serde's ordered map visitor when decoding action tool declarations.
     fn ordered_action_tools<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Vec<ActionTool>, D::Error> {
         struct Tools;
         impl<'de> serde::de::Visitor<'de> for Tools {
             type Value = Vec<ActionTool>;
+            // verus-boundary ee415cacf39c9e4b55a29e881d270de0696cc610b21768095a662e524f2752ea Write the expected TOML map type into serde's diagnostic formatter.
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("an ordered table of component tools")
             }
+            // verus-boundary 6d2ed6231343d98b5982684375286705f83bc6e2ea45a109d114d41913439194 Obtain map entries through serde MapAccess in their wire order and propagate decode failures.
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
                 mut map: A,
@@ -2092,6 +2120,7 @@ mod native {
         deserializer.deserialize_map(Tools)
     }
 
+    // verus-boundary d5f74fda9347626c66dd65e62deecc9bc71e254b4793a8119247de95d79fc7df Read the named environment variable and report missing or non-Unicode input.
     fn action_env(key: &str) -> Result<String> {
         env::var(key).map_err(|_| Failure::from(format!("missing {key}")))
     }

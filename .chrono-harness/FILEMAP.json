@@ -1111,10 +1111,6 @@
           {
             "path": "crates/distribution/src/asset_identity.rs",
             "operation": "verify.distribution-asset-identity"
-          },
-          {
-            "path": "crates/distribution-tests/tests/asset_identity.rs",
-            "operation": "verify.distribution-asset-identity-tests"
           }
         ]
       }
@@ -1136,10 +1132,6 @@
           {
             "path": "crates/distribution/src/asset_identity.rs",
             "operation": "verify.distribution-asset-identity"
-          },
-          {
-            "path": "crates/distribution-tests/tests/asset_identity.rs",
-            "operation": "verify.distribution-asset-identity-tests"
           }
         ]
       }
@@ -1161,10 +1153,6 @@
           {
             "path": "crates/distribution/src/asset_identity.rs",
             "operation": "verify.distribution-asset-identity"
-          },
-          {
-            "path": "crates/distribution-tests/tests/asset_identity.rs",
-            "operation": "verify.distribution-asset-identity-tests"
           }
         ]
       }
@@ -1186,10 +1174,6 @@
           {
             "path": "crates/distribution/src/asset_identity.rs",
             "operation": "verify.distribution-asset-identity"
-          },
-          {
-            "path": "crates/distribution-tests/tests/asset_identity.rs",
-            "operation": "verify.distribution-asset-identity-tests"
           }
         ]
       }
@@ -1211,10 +1195,6 @@
           {
             "path": "crates/distribution/src/asset_identity.rs",
             "operation": "verify.distribution-asset-identity"
-          },
-          {
-            "path": "crates/distribution-tests/tests/asset_identity.rs",
-            "operation": "verify.distribution-asset-identity-tests"
           }
         ]
       }
@@ -1654,6 +1634,16 @@
     },
     {
       "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:distribution-tests"
+    },
+    {
+      "kind": "runtime-input",
       "from": "tool:verus",
       "to": "project:distribution-tests"
     },
@@ -1766,6 +1756,7 @@
   "execution_plans": {
     "test:distribution-tests": {
       "operations": [
+        "validate.distribution-contracts",
         "verify.distribution-asset-identity",
         "verify.distribution-asset-identity-tests",
         "verify.distribution-bootstrap",

@@ -315,6 +315,15 @@
         ]
       },
       {
+        "id": "check-distribution-contracts",
+        "consumer": "project:distribution-tests",
+        "kind": "installed-executable",
+        "inputs": [
+          "tool:chrono-judge-registration",
+          "input:chrono-judge-registration"
+        ]
+      },
+      {
         "id": "verify-distribution-tests",
         "consumer": "project:distribution-tests",
         "kind": "verus-library-verification",
