@@ -11,9 +11,9 @@ use chrono_distribution::asset_identity as policy;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
-#[cfg(verus_keep_ghost)]
 use vstd::vpanic as panic;
+#[cfg(verus_keep_ghost)]
+use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
 #[path = "installation.rs"]
@@ -28,6 +28,58 @@ use policy::cli;
 #[allow(dead_code)]
 #[path = "../../distribution/src/main.rs"]
 mod cli;
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn maintenance_respects_the_gate_and_only_counts_removals() {
+    use policy::{count_stage, maintain_gate};
+    let skip = |_: u8| -> Result<usize, u8> { panic!("no acquired gate") };
+    assert_eq!(
+        maintain_gate(0, 2, || panic!("invalid retention"), skip),
+        Err(2)
+    );
+    assert_eq!(maintain_gate(1, 2, || Ok(None), skip), Ok(0));
+    assert_eq!(maintain_gate(1, 2, || Err(4), skip), Err(4));
+    assert_eq!(maintain_gate(1, 2, || Ok(Some(7)), Err), Err(7));
+    let name = b"stage-0123456789abcdef";
+    assert_eq!(
+        count_stage(5, b"other", || 8, || panic!("not a stage")),
+        Ok(5)
+    );
+    assert_eq!(count_stage(5, name, || 8, || Ok(false)), Ok(5));
+    assert_eq!(count_stage(5, name, || 8, || Ok(true)), Ok(6));
+    assert_eq!(count_stage(5, name, || 8, || Err(7)), Err(7));
+    assert_eq!(count_stage(usize::MAX, name, || 8, || Ok(true)), Err(8));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn maintenance_uses_the_entire_raw_name() {
+    use policy::{CleanupEntry, cleanup_entry, stage_name};
+    for name in ["payload-0", "backup-19", "lock", "launcher", "release.json"] {
+        assert!(matches!(
+            cleanup_entry(false, true, name.as_bytes()),
+            CleanupEntry::Remove
+        ));
+        assert!(matches!(
+            cleanup_entry(false, false, name.as_bytes()),
+            CleanupEntry::Preserve
+        ));
+    }
+    for name in ["backup-", "payload-0x", "payload", "unknown", "lock.bak"] {
+        assert!(matches!(
+            cleanup_entry(false, true, name.as_bytes()),
+            CleanupEntry::Preserve
+        ));
+    }
+    assert!(matches!(
+        cleanup_entry(false, true, b"backup-\xff"),
+        CleanupEntry::Preserve
+    ));
+    assert!(stage_name(b"stage-0123456789abcdef"));
+    assert!(!stage_name(b"stage-0123456789abcdefx"));
+    assert!(!stage_name(b"Stage-0123456789abcdef"));
+}
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
@@ -259,15 +311,22 @@ fn only_registered_options_repeat_for_each_product_command() {
     expect(!command_option(&Maintain,"--keep-seconds",2));
 }
 
+#[cfg(verus_keep_ghost)]
+fn numbered_payload(name: &[u8])
+    requires name@ == "payload-".spec_bytes() + seq![48u8],
+{
+    let ghost prefix = "payload-".spec_bytes();
+    assert(name@.take(prefix.len() as int) =~= prefix);
+    assert(name@.skip(prefix.len() as int) =~= seq![48u8]);
+    expect(matches!(policy::cleanup_entry(false,true,name),policy::CleanupEntry::Remove));
+}
+
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn maintenance_preserves_unknown_entries_and_rejects_zero_retention() {
     use policy::CleanupEntry;
-    expect(matches!(policy::cleanup_entry(true,false,false,None),CleanupEntry::Marker));
-    expect(matches!(policy::cleanup_entry(false,true,true,None),CleanupEntry::Remove));
-    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[48u8])),CleanupEntry::Remove));
-    expect(matches!(policy::cleanup_entry(false,true,false,Some(&[])),CleanupEntry::Preserve));
-    expect(matches!(policy::cleanup_entry(false,false,true,None),CleanupEntry::Preserve));
-    expect(matches!(policy::cleanup_entry(false,true,false,None),CleanupEntry::Preserve));
+    expect(matches!(policy::cleanup_entry(true,false,".prepared".as_bytes()),CleanupEntry::Marker));
+    expect(matches!(policy::cleanup_entry(false,true,"release.json".as_bytes()),CleanupEntry::Remove));
+    expect(matches!(policy::cleanup_entry(false,false,"lock".as_bytes()),CleanupEntry::Preserve));
     expect(!policy::positive_retention(0));
     expect(policy::positive_retention(1));
 }

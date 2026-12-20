@@ -20,7 +20,7 @@ mod staging;
 use crate::staging;
 pub use staging::{
     InstallPublication, compare_adoption, publish_install, removable_stage_member, reuse_payload,
-    same_adoption_contents, valid_stage_id,
+    same_adoption_contents, stage_file, stage_name, valid_stage_id,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -449,17 +449,48 @@ pub fn managed_member(member: bool, reserved: bool, pinned: &str, expected: &str
 /// Inspected in directory order; no deletion starts until every member was accepted.
 pub enum CleanupEntry { Marker, Remove, Preserve }
 
-pub fn cleanup_entry(marker: bool, regular: bool, fixed: bool, number: Option<&[u8]>)
-    -> (action: CleanupEntry)
+pub fn cleanup_entry(marker: bool, regular: bool, name: &[u8]) -> (action: CleanupEntry)
     ensures (action is Marker) == marker,
-        (action is Remove) == (!marker && regular && (fixed || match number {
-            Some(n) => n.len() > 0 && forall|i:int| 0 <= i < n.len() ==> 48 <= #[trigger] n[i] <= 57,
-            None => false,
-        })),
+        (action is Remove) == (!marker && regular && (
+            name@ == "release.json".spec_bytes() || name@ == "lock".spec_bytes()
+            || name@ == "launcher".spec_bytes() || staging::numbered(name@, "backup-".spec_bytes())
+            || staging::numbered(name@, "payload-".spec_bytes()))),
 {
     if marker { CleanupEntry::Marker }
-    else if removable_stage_member(regular,fixed,number) { CleanupEntry::Remove }
+    else if stage_file(name,regular) { CleanupEntry::Remove }
     else { CleanupEntry::Preserve }
+}
+
+/// A missing or busy gate yields no work. An acquisition error is not an empty inventory.
+pub fn maintain_gate<G,E,A,W>(seconds: u64, invalid: E, acquire: A, work: W)
+    -> (out: Result<usize,E>)
+    where A: FnOnce() -> Result<Option<G>,E>, W: FnOnce(G) -> Result<usize,E>,
+    requires acquire.requires(()), forall|gate:G| work.requires((gate,)),
+    ensures if seconds == 0 { out == Err::<usize,E>(invalid) } else {
+        ||| (out == Ok::<usize,E>(0) && acquire.ensures((), Ok::<Option<G>,E>(None)))
+        ||| (exists|e:E| out == Err::<usize,E>(e) && acquire.ensures((), Err::<Option<G>,E>(e)))
+        ||| (exists|gate:G| acquire.ensures((), Ok::<Option<G>,E>(Some(gate))) && work.ensures((gate,),out))
+    },
+{
+    if !positive_retention(seconds) { return Err(invalid); }
+    match acquire()? { None => Ok(0), Some(gate) => work(gate) }
+}
+
+/// Preserve non-stage names, including malformed bytes. Only completed removals count.
+pub fn count_stage<E,F,H>(before: usize, name: &[u8], overflow: H, discard: F)
+    -> (out: Result<usize,E>)
+    where F: FnOnce() -> Result<bool,E>, H: FnOnce() -> E,
+    requires discard.requires(()), overflow.requires(()),
+    ensures if !staging::stage_candidate(name@) { out == Ok::<usize,E>(before) } else {
+        ||| (discard.ensures((), Ok::<bool,E>(false)) && out == Ok::<usize,E>(before))
+        ||| (discard.ensures((), Ok::<bool,E>(true)) && if before == usize::MAX {
+            out matches Err(e) && overflow.ensures((), e)
+        } else { out == Ok::<usize,E>((before + 1) as usize) })
+        ||| (exists|e:E| out == Err::<usize,E>(e) && discard.ensures((), Err::<bool,E>(e)))
+    },
+{
+    if !stage_name(name) || !discard()? { return Ok(before); }
+    if before == usize::MAX { Err(overflow()) } else { Ok(before + 1) }
 }
 
 pub fn positive_retention(seconds: u64) -> (ok: bool)
