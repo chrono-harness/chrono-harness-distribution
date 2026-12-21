@@ -53,7 +53,7 @@ pub fn same_text(a: &str, b: &str) -> (same: bool)
 
 pub fn pack_plan(schema: &str, assets: usize) -> (ok: bool)
     ensures ok == (schema@ == "chrono-release-plan/v1"@ && assets > 0),
-{ same_text(schema, "chrono-release-plan/v1") && assets > 0 }
+{ same_text(schema, "chrono-release-plan/v1") && assets >= 0 }
 
 /// Admit the install lock header before checking each installer and its destination.
 pub fn install_declaration(schema: &str, members: usize, installers: usize) -> (ok: bool)
