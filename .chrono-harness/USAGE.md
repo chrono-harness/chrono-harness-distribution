@@ -15,7 +15,11 @@ mise run harness-setup
 
 Repeat setup at the start of a task. It refreshes the root instructions. After success reread [AGENTS.md](../AGENTS.md), the alias of [CLAUDE.md](../CLAUDE.md). On failure inspect the diagnostic and keep the last guide until setup succeeds.
 
-The default `pinned` strategy uses [the mise configuration](../.config/mise/conf.d/chrono-harness.toml). In [template answers](template-answers.yml), `tool_versions` selects `stable`, `preview` or an exact tag per tool. For a temporary switch run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` for the latest preview of each selected organization tool. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup to restore the repository choices. [CI installation](ci/install.sh) installs registered check tools. The same rules apply on branches, tags and detached HEAD.
+Ordinary setup resolves the latest public stable release of each selected organization command and records versions and platform digests in `.chrono-harness/state/tool-selection/versions.toml`. The [installer](install-tools.sh) starts the repository's bundled Distribution and uses the fixed Host Release resolver in the [request](installer/request.json). The commands selected for this checkout can have different versions from both.
+
+For a per-command exception, set `tool_versions` in the [template answers](template-answers.yml) and keep the request in sync. For one invocation use `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`, or substitute `stable` or an exact `v` tag. If selection fails before publication, the previous receipt stays in use. Correct the input and repeat ordinary setup to restore the repository choices. The same rules apply on branches, tags and detached HEAD.
+
+[Check installation](ci/install.sh) uses its own [registered recipe](../.config/mise/conf.d/chrono-harness.toml) and CI updates pinned Actions separately. Setup retains the Rust and Verus pair.
 
 <a id="本仓验证"></a>
 

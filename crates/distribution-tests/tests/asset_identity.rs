@@ -467,10 +467,10 @@ fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
 }
 
 fn matches_host_template(roadmap: &String, workflow: &String, installer: &String) -> (matched: bool)
-    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a"@ && installer@ == "2dc6d2423bc3fe2703bae04ff7f68563331f77f72bd1f361d96190a2a7b2ea06"@),
+    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a"@ && installer@ == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d"@),
 {
     roadmap.eq(&"42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string()) && workflow.eq(&"677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a".to_string())
-        && installer.eq(&"2dc6d2423bc3fe2703bae04ff7f68563331f77f72bd1f361d96190a2a7b2ea06".to_string())
+        && installer.eq(&"e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d".to_string())
 }
 
 fn expect(ok: bool)

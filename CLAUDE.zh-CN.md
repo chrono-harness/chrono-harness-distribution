@@ -23,7 +23,7 @@ mise run harness-setup
 
 本仓选装的工具为 `cache`、`ci`、`diagnostics`、`distribution`、`harness`、`host-bootstrap`、`host-release`、`inputs`、`instructions`、`judge-ci`、`judge-cost`、`judge-filemap`、`judge-mixed`、`judge-projects`、`registration`、`judge-routes`、`judge-workflow`、`pr`、`test-git`、`worktree`、`verus`。
 
-本仓安装选择保存在 `.chrono-harness/template-answers.yml`，版本和平台校验值保存在 `.config/mise/conf.d/chrono-harness.toml`。
+[模板答案](.chrono-harness/template-answers.yml) 选择工具。普通安装为已选组织命令跟随最新正式版。版本覆盖、选版收据及检查工具的独立来源见[使用说明](.chrono-harness/USAGE.zh-CN.md)。
 
 ## 基础指令
 
