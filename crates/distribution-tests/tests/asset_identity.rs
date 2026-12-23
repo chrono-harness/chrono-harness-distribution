@@ -314,10 +314,11 @@ fn manifest_checks_reject_the_first_invalid_field() {
 fn maintenance_respects_the_gate_and_only_counts_removals() {
     use policy::{CleanupEntry, clear_marker, count_stage, maintain_gate, record_entry};
     assert_eq!(
-        clear_marker(false, || -> Result<(), u8> { panic!("foreign owner") }),
+        clear_marker(Ok(false), || -> Result<(), u8> { panic!("foreign owner") }),
         Ok(())
     );
-    assert_eq!(clear_marker(true, || Err(7)), Err(7));
+    assert_eq!(clear_marker(Err(6), || panic!("unknown owner")), Err(6));
+    assert_eq!(clear_marker(Ok(true), || Err(7)), Err(7));
     let mut inventory = Vec::new();
     assert!(record_entry(&mut inventory, 1, CleanupEntry::Marker));
     assert!(record_entry(&mut inventory, 2, CleanupEntry::Remove));
@@ -340,6 +341,38 @@ fn maintenance_respects_the_gate_and_only_counts_removals() {
     assert_eq!(count_stage(5, name, || 8, || Ok(true)), Ok(6));
     assert_eq!(count_stage(5, name, || 8, || Err(7)), Err(7));
     assert_eq!(count_stage(usize::MAX, name, || 8, || Ok(true)), Err(8));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn writer_lock_and_existing_marker_preserve_the_first_error() {
+    use policy::{StageLock, claim_marker, maintenance_writer};
+    let no_check = || -> Result<bool, u8> { panic!("no existing marker") };
+    let no_error = || -> u8 { panic!("unexpected ownership error") };
+    assert_eq!(claim_marker(Ok(()), no_check, no_error), Ok(()));
+    assert_eq!(claim_marker(Err((false, 8)), no_check, no_error), Err(8));
+    let exists = Err((true, 17));
+    assert_eq!(claim_marker(exists, || Err(19), no_error), Err(19));
+    assert_eq!(claim_marker(exists, || Ok(true), no_error), Ok(()));
+    assert_eq!(claim_marker(exists, || Ok(false), || 21), Err(21));
+
+    let missing = |e: &u8| *e == 2;
+    let no_file = |_: u8| -> StageLock<u8, u8> { panic!("no open gate") };
+    assert_eq!(maintenance_writer(Err(2), missing, no_file), Ok(None));
+    assert_eq!(maintenance_writer(Err(13), missing, no_file), Err(13));
+    let open = Ok(42);
+    assert_eq!(
+        maintenance_writer(open, missing, |_| StageLock::Busy),
+        Ok(None)
+    );
+    assert_eq!(
+        maintenance_writer(open, missing, |_| StageLock::Failed(9)),
+        Err(9)
+    );
+    assert_eq!(
+        maintenance_writer(open, missing, StageLock::Acquired),
+        Ok(Some(42))
+    );
 }
 
 #[cfg(all(test, not(verus_keep_ghost)))]
