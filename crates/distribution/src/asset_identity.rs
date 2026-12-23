@@ -34,6 +34,9 @@ pub use release::valid_release_header;
 #[cfg(verus_keep_ghost)]
 pub use staging::append_error;
 
+// Marker cleanup and rollback share the same conditional unlink operation.
+pub use self::unlink_if as clear_marker;
+
 verus! {
 /// Git and the filesystem provide the actual observations. A clean source is required
 /// both before reading assets and before publishing their fixed commit.
@@ -201,6 +204,23 @@ pub fn http_platform(os:&str, arch:&str) -> (out:Option<(&'static str,&'static s
 pub fn destination_file(present:bool, regular:bool) -> (ok:bool)
     ensures ok == (!present || regular),
 { !present || regular }
+
+/// A missing path needs no type probe. Only an admitted destination may create
+/// its parent and report a fresh presence observation for the backup decision.
+pub fn prepare_destination<E, R, D, P>(present: bool, regular: R, invalid: D, prepare: P)
+    -> (out: Result<bool,E>)
+    where R: FnOnce() -> bool, D: FnOnce() -> E, P: FnOnce() -> Result<bool,E>,
+    requires present ==> regular.requires(()), invalid.requires(()), prepare.requires(()),
+    ensures if !present { prepare.ensures((),out) } else {
+        exists|file: bool| #[trigger] regular.ensures((),file) && if file {
+            prepare.ensures((),out)
+        } else { out matches Err(e) && invalid.ensures((),e) }
+    },
+{
+    let file = present && regular();
+    require(destination_file(present, file), invalid)?;
+    prepare()
+}
 
 pub fn installed_identity(before:(u64,u64), after:(u64,u64), expected:&str, observed:&str) -> (ok:bool)
     ensures ok == (before == after && expected@ == observed@),
@@ -641,17 +661,18 @@ pub fn claim_marker<E,F,U>(linked: Result<(),(bool,E)>, inspect: F, foreign: U)
     }
 }
 
-/// Only a marker observed as our gate may be unlinked. Preserve observation errors.
-pub fn clear_marker<E,F>(owned: Result<bool,E>, unlink: F) -> (out: Result<(),E>)
+/// Gate markers require matching ownership. Rollback requires a present destination.
+/// In both cases propagate the original observation or removal error.
+pub fn unlink_if<E,F>(approved: Result<bool,E>, unlink: F) -> (out: Result<(),E>)
     where F: FnOnce() -> Result<(),E>,
     requires unlink.requires(()),
-    ensures match owned {
+    ensures match approved {
         Ok(true) => unlink.ensures((),out),
         Ok(false) => out == Ok::<(),E>(()),
         Err(e) => out == Err::<(),E>(e),
     },
 {
-    if owned? { unlink() } else { Ok(()) }
+    if approved? { unlink() } else { Ok(()) }
 }
 
 /// Inventory must finish before any file can be removed.
