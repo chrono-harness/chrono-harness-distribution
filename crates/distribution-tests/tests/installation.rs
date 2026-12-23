@@ -1830,20 +1830,25 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     assert_eq!(fs::read_dir(&package).unwrap().count(), 1);
     assert_eq!(fs::read_link(state.join("bin/fixture")).unwrap(), payload);
     assert!(!legacy.exists());
-    let extra = receipt.with_file_name("z");
-    fs::write(&extra, b"host-owned").unwrap();
-    fs::write(receipt.with_file_name(".a"), b"another extra").unwrap();
-    let result = cmd.output().unwrap();
-    assert_eq!(result.status.code(), Some(1), "{result:?}");
-    assert_eq!(
-        result.stderr,
-        format!(
-            "Unexpected installation data entry: {}\n",
-            extra.canonicalize().unwrap().display()
-        )
-        .as_bytes()
-    );
-    assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+    for name in ["..x", ".z", "z", ".a", "a"] {
+        fs::write(receipt.with_file_name(name), b"host-owned").unwrap();
+    }
+    for name in ["a", "z", ".a", ".z", "..x"] {
+        let extra = receipt.with_file_name(name);
+        let result = cmd.output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(
+            result.stderr,
+            format!(
+                "Unexpected installation data entry: {}\n",
+                extra.canonicalize().unwrap().display()
+            )
+            .as_bytes()
+        );
+        assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+        assert_eq!(fs::read(&extra).unwrap(), b"host-owned");
+        fs::remove_file(extra).unwrap();
+    }
     let calls = stage.path().join("calls");
     let before = fs::read(&calls).unwrap();
     let result = cmd
@@ -1853,6 +1858,79 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     assert_eq!(result.stderr, b"Invalid CHRONO_TOOL_CHANNEL.\n");
     assert_eq!(fs::read(&calls).unwrap(), before);
+}
+
+#[test]
+fn mise_validates_target_types_before_following_links_or_installing() {
+    let stage = tempdir().unwrap();
+    let root = stage.path().canonicalize().unwrap();
+    let config = root.join(".config/mise/conf.d");
+    let state = root.join(".chrono-harness/state");
+    let selection = state.join("tool-selection");
+    let legacy = config.join("zz-chrono-harness-resolved.toml");
+    let receipt = selection.join("versions.toml");
+    let external = root.join("external");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&selection).unwrap();
+    fs::write(&external, b"untouched").unwrap();
+    symlink(&external, &legacy).unwrap();
+    symlink(&external, &receipt).unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        root.join("mise"),
+    )
+    .unwrap();
+    let run = |mode: &str, reason: &str, path: &Path| {
+        save(
+            &root.join("request.json"),
+            &json!({
+                "selection":mode, "bind_registered":false,
+                "tools":[{"command":"fixture","repository":"example/fixture","selector":"pinned"}],
+                "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+            }),
+        );
+        let log = root.join("calls");
+        fs::write(&log, "").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args(["install-mise", "--host-root"])
+            .arg(&root)
+            .args(["--request", "request.json"])
+            .env_clear()
+            .env("PATH", &root)
+            .env("CHRONO_MISE_FIXTURE", &root)
+            .env("FIXTURE_DISABLED", r#"["http:fixture"]"#)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            format!("Expected {reason}: {}\n", path.display()).as_bytes()
+        );
+        assert_eq!(
+            fs::read_to_string(log).unwrap(),
+            "[\"mise\",[\"settings\",\"get\",\"disable_tools\"]]\n"
+        );
+        assert_eq!(fs::read(&external).unwrap(), b"untouched");
+    };
+    let file = "a regular installation selection";
+    let directory = "an installation state directory";
+    run("receipt", file, &legacy);
+    fs::remove_file(&legacy).unwrap();
+    run("receipt", file, &receipt);
+    fs::remove_file(&receipt).unwrap();
+    fs::create_dir(&receipt).unwrap();
+    run("receipt", file, &receipt);
+    let saved = root.join("saved");
+    fs::rename(&state, &saved).unwrap();
+    symlink(&saved, &state).unwrap();
+    fs::create_dir(&legacy).unwrap();
+    run("receipt", directory, &state);
+    run("mise-overlay", file, &legacy);
+    fs::remove_file(&state).unwrap();
+    fs::write(&state, b"host-owned").unwrap();
+    run("receipt", directory, &state);
+    assert_eq!(fs::read(&state).unwrap(), b"host-owned");
 }
 
 #[test]
