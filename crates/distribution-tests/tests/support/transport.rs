@@ -25,8 +25,54 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+fn check_trap_scope(args: &[String]) {
+    // Only this isolated fixture process changes dispositions. Inspect them
+    // before returning, since exec would reset caught signals.
+    extern "C" fn prior(_: libc::c_int) {}
+    let signals = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+    let masks = [libc::SIGUSR1, libc::SIGUSR2, libc::SIGALRM];
+    let observe = |signal| unsafe {
+        let mut a: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut a), 0);
+        (
+            a.sa_sigaction,
+            a.sa_flags,
+            masks.map(|s| libc::sigismember(&a.sa_mask, s)),
+        )
+    };
+    for (signal, mask) in signals.into_iter().zip(masks) {
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = if signal == libc::SIGINT {
+                libc::SIG_IGN
+            } else {
+                prior as *const () as libc::sighandler_t
+            };
+            a.sa_flags = if signal == libc::SIGHUP {
+                libc::SA_RESTART
+            } else {
+                0
+            };
+            assert_eq!(libc::sigemptyset(&mut a.sa_mask), 0);
+            assert_eq!(libc::sigaddset(&mut a.sa_mask, mask), 0);
+            assert_eq!(libc::sigaction(signal, &a, std::ptr::null_mut()), 0);
+        }
+    }
+    let before = signals.map(observe);
+    let result = chrono_distribution::mise_install::run(args);
+    assert_eq!(signals.map(observe), before);
+    if let Err(error) = result {
+        assert!(error.message.is_none());
+        process::exit(error.status.into());
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("trap-scope") {
+        return check_trap_scope(&args[1..]);
+    }
     if let Some(root) = env::var_os("COMPONENT_REPLAY_FIXTURE") {
         let root = Path::new(&root);
         assert_eq!(

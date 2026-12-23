@@ -1273,6 +1273,150 @@ pub fn registry_segment(bytes: &[u8]) -> (ok: bool)
         && !(bytes.len() == 2 && bytes[0] == 46 && bytes[1] == 46)
 }
 
+/// Native code supplies the platform constants, action structures and syscall results.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TrapEvent<A,E> {
+    Read(i32, Result<(A,usize),E>),
+    Set(i32, Result<(),E>),
+    Restore(i32,A),
+}
+
+pub trait TrapSystem<A,E> {
+    spec fn events(&self) -> Seq<TrapEvent<A,E>>;
+    fn read_action(&mut self, signal:i32) -> (out:Result<(A,usize),E>)
+        ensures final(self).events() == old(self).events().push(TrapEvent::Read(signal,out));
+    fn set_handler(&mut self, signal:i32) -> (out:Result<(),E>)
+        ensures final(self).events() == old(self).events().push(TrapEvent::Set(signal,out));
+    fn restore_action(&mut self, signal:i32, previous:A) -> (ok:bool)
+        ensures final(self).events() == old(self).events().push(TrapEvent::Restore(signal,previous));
+}
+
+/// One successful step either leaves an inherited ignore alone, or records the
+/// exact action read for the signal whose new handler was accepted.
+pub open spec fn trap_prefix<A,E>(signals:Seq<i32>, ignored:usize,
+    start:Seq<TrapEvent<A,E>>, end:Seq<TrapEvent<A,E>>, saved:Seq<(i32,A)>) -> bool
+    decreases signals.len(),
+{
+    if signals.len() == 0 {
+        end == start && saved.len() == 0
+    } else {
+        let s = signals.last();
+        exists|prior:Seq<TrapEvent<A,E>>, stack:Seq<(i32,A)>, previous:Option<A>|
+            #![trigger trap_success(s,ignored,prior,end,previous), after_trap(stack,s,previous)]
+            trap_prefix(signals.drop_last(),ignored,start,prior,stack)
+            && trap_success(s,ignored,prior,end,previous)
+            && saved == after_trap(stack,s,previous)
+    }
+}
+
+pub open spec fn after_trap<A>(stack:Seq<(i32,A)>, s:i32, previous:Option<A>) -> Seq<(i32,A)> {
+    match previous { Some(a) => stack.push((s,a)), None => stack }
+}
+
+pub open spec fn trap_success<A,E>(s:i32, ignored:usize, prior:Seq<TrapEvent<A,E>>,
+    end:Seq<TrapEvent<A,E>>, previous:Option<A>) -> bool {
+    match previous {
+        None => exists|a:A| end == prior.push(TrapEvent::Read(s,Ok((a,ignored)))),
+        Some(a) => exists|h:usize| h != ignored && end ==
+            prior.push(TrapEvent::Read(s,Ok((a,h)))).push(TrapEvent::Set(s,Ok(()))),
+    }
+}
+
+pub open spec fn trap_failure<A,E>(s:i32, ignored:usize, prior:Seq<TrapEvent<A,E>>,
+    end:Seq<TrapEvent<A,E>>, error:E) -> bool {
+    end == prior.push(TrapEvent::Read(s,Err(error))) ||
+        exists|action:A, handler:usize| handler != ignored
+            && end == prior.push(TrapEvent::Read(s,Ok((action,handler)))).push(TrapEvent::Set(s,Err(error)))
+}
+
+pub open spec fn unwound<A,E>(events:Seq<TrapEvent<A,E>>, saved:Seq<(i32,A)>) -> Seq<TrapEvent<A,E>>
+    decreases saved.len(),
+{
+    if saved.len() == 0 { events }
+    else { unwound(events.push(TrapEvent::Restore(saved.last().0,saved.last().1)),saved.drop_last()) }
+}
+
+/// Attempt every restoration even if the OS rejects one. Never replace the first error.
+pub fn restore_traps<A,E,S:TrapSystem<A,E>>(io:&mut S, saved:&mut Vec<(i32,A)>)
+    ensures final(saved).len() == 0,
+        final(io).events() == unwound(old(io).events(),old(saved)@),
+{
+    while !saved.is_empty()
+        invariant unwound(io.events(),saved@) == unwound(old(io).events(),old(saved)@),
+        decreases saved.len(),
+    {
+        let ghost stack = saved@;
+        let (signal,previous) = saved.pop().unwrap();
+        let _ = io.restore_action(signal,previous);
+        assert(saved@ =~= stack.drop_last());
+    }
+}
+
+fn install_trap<A,E,S:TrapSystem<A,E>>(io:&mut S, signal:i32, ignored:usize)
+    -> (out:Result<Option<A>,E>)
+    ensures match out {
+        Err(e) => trap_failure(signal,ignored,old(io).events(),final(io).events(),e),
+        Ok(a) => trap_success(signal,ignored,old(io).events(),final(io).events(),a),
+    },
+{
+    let (previous,handler) = io.read_action(signal)?;
+    let ghost read = old(io).events().push(TrapEvent::Read(signal,Ok((previous,handler))));
+    assert(io.events() == read);
+    if handler == ignored { return Ok(None); }
+    io.set_handler(signal)?;
+    Ok(Some(previous))
+}
+
+proof fn extend_traps<A,E>(signals:Seq<i32>, ignored:usize, start:Seq<TrapEvent<A,E>>,
+    prior:Seq<TrapEvent<A,E>>, stack:Seq<(i32,A)>, end:Seq<TrapEvent<A,E>>, previous:Option<A>)
+    requires signals.len() > 0, trap_prefix(signals.drop_last(),ignored,start,prior,stack),
+        trap_success(signals.last(),ignored,prior,end,previous),
+    ensures trap_prefix(signals,ignored,start,end,after_trap(stack,signals.last(),previous)),
+{}
+
+/// Install in the supplied HUP, INT, TERM order. On the first failure roll back
+/// the successful prefix before the caller sees the original error.
+pub fn install_traps<A,E,S:TrapSystem<A,E>>(io:&mut S, signals:[i32;3], ignored:usize)
+    -> (out:Result<Vec<(i32,A)>,E>)
+    ensures match out {
+        Ok(saved) => trap_prefix(signals@,ignored,old(io).events(),final(io).events(),saved@),
+        Err(e) => exists|i:int, prior:Seq<TrapEvent<A,E>>, stack:Seq<(i32,A)>, stop:Seq<TrapEvent<A,E>>|
+            #![trigger trap_prefix(signals@.take(i),ignored,old(io).events(),prior,stack), unwound(stop,stack)]
+            0 <= i < 3 && trap_prefix(signals@.take(i),ignored,old(io).events(),prior,stack)
+            && trap_failure(signals[i],ignored,prior,stop,e) && final(io).events() == unwound(stop,stack),
+    },
+{
+    let mut saved = Vec::new();
+    let mut i = 0;
+    while i < 3
+        invariant i <= 3, trap_prefix(signals@.take(i as int),ignored,old(io).events(),io.events(),saved@),
+        decreases 3-i,
+    {
+        let ghost prior = io.events();
+        let ghost stack = saved@;
+        let signal = signals[i];
+        match install_trap(io,signal,ignored) {
+            Err(e) => {
+                let ghost stop = io.events();
+                restore_traps(io,&mut saved);
+                assert(io.events() == unwound(stop,stack));
+                return Err(e);
+            }
+            Ok(previous) => {
+                proof {
+                    assert(signals@.take(i+1).drop_last() =~= signals@.take(i as int));
+                    assert(signals@.take(i+1).last() == signal);
+                    extend_traps(signals@.take(i+1),ignored,old(io).events(),prior,stack,io.events(),previous);
+                }
+                if let Some(action) = previous { saved.push((signal,action)); }
+            }
+        }
+        i += 1;
+    }
+    assert(signals@.take(3) =~= signals@);
+    Ok(saved)
+}
+
 /// A trapped signal overrides the subprocess status with the installer's exit code.
 pub fn interrupted_status(interrupted: bool, status: u8) -> (code: u8)
     ensures code == if interrupted { 1u8 } else { status },
@@ -1930,46 +2074,58 @@ mod native {
         INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    struct PosixSignals;
+
+    impl super::TrapSystem<libc::sigaction, Failure> for PosixSignals {
+        // verus-boundary 4b3dbf340db12ad30d39635a716b52eef6dfb690c937fc24fafd7f0031036b03 Read the full POSIX action and its handler for the inherited ignore comparison in install_trap.
+        fn read_action(&mut self, signal: i32) -> Result<(libc::sigaction, usize)> {
+            unsafe {
+                let mut previous: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(signal, std::ptr::null(), &mut previous) != 0 {
+                    return Err(io::Error::last_os_error().into());
+                }
+                Ok((previous, previous.sa_sigaction))
+            }
+        }
+
+        // verus-boundary 9576d1f136d986cd5c6c9931e90a5abbcae933b0cce56aff2781432c4b3d9334 Install the restartable interrupt handler and return the POSIX result to install_trap.
+        fn set_handler(&mut self, signal: i32) -> Result<()> {
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = interrupt_install as *const () as libc::sighandler_t;
+                action.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut action.sa_mask);
+                if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
+                    return Err(io::Error::last_os_error().into());
+                }
+            }
+            Ok(())
+        }
+
+        // verus-boundary 6641a47f0c35c5e3763bb3de53ca164f4d2e2fa5bb11feb66d6e391a2089ffd2 Submit the exact saved POSIX action supplied by restore_traps and observe syscall success.
+        fn restore_action(&mut self, signal: i32, previous: libc::sigaction) -> bool {
+            unsafe { libc::sigaction(signal, &previous, std::ptr::null_mut()) == 0 }
+        }
+    }
+
     struct InstallTraps(Vec<(libc::c_int, libc::sigaction)>);
 
     impl InstallTraps {
-        // verus-boundary a40e4ac1f6d6d96c5cd57a03e71d5b4d89d2295c552f80965a1e0ffa1acc75b9 Install POSIX signal handlers and retain each prior disposition, preserving inherited SIG_IGN.
+        // verus-boundary cd182fd414df260d2b79b0660509579ec324afa88803d21d1ce1cd6c75c7e98c Supply POSIX signals and SIG_IGN to install_traps and own its successful stack for Drop.
         fn install() -> Result<Self> {
-            let mut traps = Self(Vec::new());
-            for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-                // sigaction initializes previous on success. Preserve a signal ignored on entry,
-                // just as a non-interactive shell does; restore each installed action on drop.
-                unsafe {
-                    let mut previous: libc::sigaction = std::mem::zeroed();
-                    if libc::sigaction(signal, std::ptr::null(), &mut previous) != 0 {
-                        return Err(io::Error::last_os_error().into());
-                    }
-                    if previous.sa_sigaction == libc::SIG_IGN {
-                        continue;
-                    }
-                    let mut action: libc::sigaction = std::mem::zeroed();
-                    action.sa_sigaction = interrupt_install as *const () as libc::sighandler_t;
-                    action.sa_flags = libc::SA_RESTART;
-                    libc::sigemptyset(&mut action.sa_mask);
-                    if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
-                        return Err(io::Error::last_os_error().into());
-                    }
-                    traps.0.push((signal, previous));
-                }
-            }
-            Ok(traps)
+            super::install_traps(
+                &mut PosixSignals,
+                [libc::SIGHUP, libc::SIGINT, libc::SIGTERM],
+                libc::SIG_IGN,
+            )
+            .map(Self)
         }
     }
 
     impl Drop for InstallTraps {
-        // verus-boundary da80d6bd945863ad36a4b561a7eb647fc971875fddfada621c7297a114ca0426 Restore saved sigaction structures in reverse installation order on native scope exit.
+        // verus-boundary 4347773a8d058a4b853176a4af9ba37acd13d4d5e2d10c76c9ad40b62361a9b2 Pass the retained stack to restore_traps on native scope exit.
         fn drop(&mut self) {
-            for (signal, previous) in self.0.drain(..).rev() {
-                // Each action was read from this signal before installing the temporary trap.
-                unsafe {
-                    libc::sigaction(signal, &previous, std::ptr::null_mut());
-                }
-            }
+            super::restore_traps(&mut PosixSignals, &mut self.0);
         }
     }
 

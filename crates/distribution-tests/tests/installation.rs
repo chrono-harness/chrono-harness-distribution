@@ -3941,6 +3941,71 @@ fn copier_work_directory_and_settings_failures_keep_the_original_receipt() {
 }
 
 #[test]
+fn inherited_ignore_and_restoration_survive_success_and_interruption() {
+    let temp = tempdir().unwrap();
+    let host = temp.path().canonicalize().unwrap();
+    let config = host.join(".config/mise/conf.d");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(host.join(".chrono-harness")).unwrap();
+    let tools = shell_tools(&host);
+    let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    for name in ["mktemp", "mise", "rm"] {
+        symlink(fixture, tools.join(name)).unwrap();
+    }
+    save(
+        &host.join("request.json"),
+        &json!({
+            "selection":"receipt", "bind_registered":false,
+            "command_lines":{"work":33, "cleanup_work":36}, "mise_settings_line":43,
+            "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
+            "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+        }),
+    );
+    let calls = host.join("calls");
+    for (signal, code) in [("INT", 0), ("TERM", 1), ("HUP", 1)] {
+        fs::write(&calls, "").unwrap();
+        let output = Command::new(fixture)
+            .args(["trap-scope", "--host-root"])
+            .arg(&host)
+            .args(["--request", "request.json"])
+            .env_clear()
+            .env("PATH", &tools)
+            .env("CHRONO_MISE_FIXTURE", &host)
+            .env("FIXTURE_INTERRUPT_INSTALL", signal)
+            .env("FIXTURE_DISABLED", r#"["http:fixture"]"#)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{signal}: {output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let log: Vec<Value> = fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        assert_eq!(log.len(), if code == 0 { 4 } else { 3 }, "{log:?}");
+        assert_eq!(
+            log[0],
+            json!(["mktemp", ["-d", config.join(".chrono-install.XXXXXXXX")]])
+        );
+        assert_eq!(
+            log[1],
+            json!(["mise", ["settings", "get", "disable_tools"]])
+        );
+        let cleanup = log.last().unwrap();
+        let work = Path::new(cleanup[1][2].as_str().unwrap());
+        assert_eq!(work.parent(), Some(config.as_path()));
+        if code == 0 {
+            assert_eq!(log[2], json!(["mise", ["-C", work, "install"]]));
+        }
+        assert_eq!(*cleanup, json!(["rm", ["-rf", "--", work]]));
+        assert!(!work.exists());
+    }
+}
+
+#[test]
 fn mise_paths_follow_the_command_and_the_export_point() {
     use std::os::unix::ffi::OsStrExt;
     let temp = tempdir().unwrap();
