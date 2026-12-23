@@ -218,6 +218,20 @@ pub fn permitted_text(kind:TextKind, bytes:&[u8]) -> (ok:bool)
     match kind { TextKind::Output => true, _ => !bytes.is_empty() }
 }
 
+/// Only an observed NotFound may be treated as an absent optional resource.
+pub fn optional_observation<T,E>(observed:Result<T,(bool,E)>) -> (out:Result<Option<T>,E>)
+    ensures out == match observed {
+        Ok(value) => Ok::<Option<T>,E>(Some(value)),
+        Err((missing,e)) => if missing { Ok(None) } else { Err(e) },
+    },
+{
+    match observed {
+        Ok(value) => Ok(Some(value)),
+        Err((true,_)) => Ok(None),
+        Err((false,e)) => Err(e),
+    }
+}
+
 /// Empty means the installer must query the login. A malformed, nonempty
 /// override still wins selection and must fail validation without fallback.
 fn environment_credential<'a>(github: &'a [u8], gh: &'a [u8]) -> (out: &'a [u8])
@@ -346,6 +360,101 @@ pub fn advance_page(page:u64, state:&str) -> (out:PageResult)
         PageState::Invalid => PageResult::Invalid,
         PageState::Next if page == u64::MAX => PageResult::Overflow,
         PageState::Next => PageResult::Continue(page+1),
+    }
+}
+
+/// A page may be interpreted only with the header file produced by its fetch.
+pub trait ReleasePages<H,E> {
+    spec fn fetches(&self) -> Seq<(u64,Result<H,E>)>;
+    spec fn states(&self) -> Seq<(H,Result<String,E>)>;
+    fn fetch(&mut self, page:u64) -> (out:Result<H,E>)
+        requires page > 0, old(self).fetches().len() == old(self).states().len(),
+        ensures final(self).fetches() == old(self).fetches().push((page,out)),
+            final(self).states() == old(self).states();
+    fn resolve(&mut self, header:H) -> (out:Result<String,E>)
+        requires old(self).fetches().len() == old(self).states().len()+1,
+            old(self).fetches().last().1 == Ok::<H,E>(header),
+        ensures final(self).states() == old(self).states().push((header,out)),
+            final(self).fetches() == old(self).fetches();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PageError<E> { Command(E), Invalid(String), Overflow }
+
+pub open spec fn resolved<H,E>(fetch:(u64,Result<H,E>), state:(H,Result<String,E>), page:int) -> bool {
+    fetch.0 == page && fetch.1 == Ok::<H,E>(state.0)
+}
+
+pub open spec fn next_header<H,E>(fetch:(u64,Result<H,E>), state:(H,Result<String,E>), page:int) -> bool {
+    resolved(fetch,state,page) && (state.1 matches Ok(s) && s@ == "next"@)
+}
+
+/// A failed download has no resolver call. Every earlier page was fetched
+/// exactly once, in order, and the resolver explicitly requested another.
+pub fn read_pages<H,E,P:ReleasePages<H,E>>(io:&mut P) -> (out:Result<(),PageError<E>>)
+    requires old(io).fetches().len() == old(io).states().len(),
+    ensures ({
+        let f = old(io).fetches().len() as int;
+        let r = old(io).states().len() as int;
+        let downloads = final(io).fetches();
+        let states = final(io).states();
+        let page = downloads.len() - f;
+        &&& downloads.take(f) == old(io).fetches()
+        &&& states.take(r) == old(io).states()
+        &&& 1 <= page <= u64::MAX
+        &&& forall|i:int| 0 <= i < page-1 ==>
+            next_header(#[trigger] downloads[f+i],states[r+i],i+1)
+        &&& match downloads.last().1 {
+            Err(e) => states.len() == r+page-1 && downloads.last().0 == page
+                && out == Err::<(),PageError<E>>(PageError::Command(e)),
+            Ok(_) => states.len() == r+page && resolved(downloads.last(),states.last(),page)
+                && match states.last().1 {
+                    Err(e) => out == Err::<(),PageError<E>>(PageError::Command(e)),
+                    Ok(s) => if s@ == "done"@ { out == Ok::<(),PageError<E>>(()) }
+                        else if s@ == "next"@ { page == u64::MAX && out == Err::<(),PageError<E>>(PageError::Overflow) }
+                        else { out == Err::<(),PageError<E>>(PageError::Invalid(s)) },
+                },
+        }
+    }),
+{
+    let ghost f = io.fetches().len() as int;
+    let ghost r = io.states().len() as int;
+    let mut page = 1u64;
+    loop
+        invariant 1 <= page, f == r, f == old(io).fetches().len(), r == old(io).states().len(),
+            io.fetches().len() == f+page-1, io.states().len() == r+page-1,
+            io.fetches().take(f) == old(io).fetches(), io.states().take(r) == old(io).states(),
+            forall|i:int| 0 <= i < page-1 ==>
+                next_header(#[trigger] io.fetches()[f+i],io.states()[r+i],i+1),
+        decreases u64::MAX-page,
+    {
+        let ghost prior = io.fetches();
+        let ghost seen = io.states();
+        let fetch = io.fetch(page);
+        assert(io.fetches().take(f) =~= prior.take(f));
+        assert(forall|i:int| 0 <= i < page-1 ==>
+            next_header(#[trigger] io.fetches()[f+i],io.states()[r+i],i+1));
+        let header = match fetch {
+            Ok(h) => h,
+            Err(e) => return Err(PageError::Command(e)),
+        };
+        let result = io.resolve(header);
+        assert(io.states().take(r) =~= seen.take(r));
+        assert(forall|i:int| 0 <= i < page-1 ==>
+            next_header(#[trigger] io.fetches()[f+i],io.states()[r+i],i+1));
+        let state = match result {
+            Ok(s) => s,
+            Err(e) => return Err(PageError::Command(e)),
+        };
+        match advance_page(page,state.as_str()) {
+            PageResult::Continue(next) => {
+                assert(next_header(io.fetches().last(),io.states().last(),page as int));
+                page = next;
+            },
+            PageResult::Complete => return Ok(()),
+            PageResult::Invalid => return Err(PageError::Invalid(state)),
+            PageResult::Overflow => return Err(PageError::Overflow),
+        }
     }
 }
 
@@ -1629,7 +1738,7 @@ mod native {
         version: String,
         expected: String,
     }
-    // verus-boundary 3264e99e40e880329e5f346fcb6a9cc71ebba2533e05a8d9b962730969e4d86d Read environment or gh stdout without printing it and check the token with permitted_text.
+    // verus-boundary 326889a47cb9ed481dddacf18c594b3254312c5c11cf3b2b6c1807df00baaeb6 Supply environment bytes, NotFound and process output to optional_observation and the credential checks.
     fn github_token() -> Result<Option<OsString>> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
         let github = env::var_os("GITHUB_TOKEN").unwrap_or_default();
@@ -1637,16 +1746,18 @@ mod native {
         let selected = super::environment_credential(github.as_bytes(), gh.as_bytes());
         let output;
         let bytes = if selected.is_empty() {
-            output = match Command::new("gh")
+            let login = Command::new("gh")
                 .args(["auth", "token", "--hostname", "github.com"])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
-                .output()
-            {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e.into()),
-                Ok(out) => out,
+                .output();
+            let Some(observed) = super::optional_observation(
+                login.map_err(|e| (e.kind() == io::ErrorKind::NotFound, e)),
+            )?
+            else {
+                return Ok(None);
             };
+            output = observed;
             let Some(token) = super::login_credential(output.status.code(), &output.stdout)
                 .map_err(str::to_owned)?
             else {
@@ -1686,6 +1797,96 @@ mod native {
         programs: Vec<String>,
         selected: Vec<Selected>,
         verified: BTreeMap<String, PathBuf>,
+    }
+
+    struct HostPages<'a, 'plan> {
+        installer: &'a Installer<'plan>,
+        seed: &'a Path,
+        repository: &'a str,
+        pages: &'a Path,
+    }
+
+    impl super::ReleasePages<PathBuf, Failure> for HostPages<'_, '_> {
+        // verus-boundary 14372526714f4bf9b25e2ebb6ddeea9f3f86d78370d706fbbc738c2915310518 Invoke curl for the requested page and decode header fields for response_line and page_failure on error.
+        fn fetch(&mut self, page: u64) -> Result<PathBuf> {
+            use std::io::Seek;
+            let repository = self.repository;
+            let headers = self.pages.join(format!("{page:020}.headers"));
+            let body = self.pages.join(format!("{page:020}.json"));
+            let mut curl = Command::new("curl");
+            curl.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
+            curl.current_dir(&self.installer.root).args([
+                "--disable",
+                "--proto",
+                "=https",
+                "--fail",
+                "--silent",
+                "--show-error",
+            ]);
+            // The credential is delivered on stdin just as in the original curl invocation.
+            let mut input = tempfile::tempfile()?;
+            if let Some(token) = &self.installer.token {
+                use std::os::unix::ffi::OsStrExt;
+                curl.args(["-H", "@-"]);
+                input.write_all(b"Authorization: Bearer ")?;
+                input.write_all(token.as_bytes())?;
+            }
+            input.write_all(b"\n")?;
+            input.rewind()?;
+            curl.arg("-D")
+                .arg(&headers)
+                .arg("-o")
+                .arg(body)
+                .arg(format!(
+                    "https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"
+                ));
+            self.installer.export_to(&mut curl);
+            if let Err(error) = report_error(
+                shell_input(
+                    &self.installer.root,
+                    &mut curl,
+                    self.installer.plan.command_lines.get("fetch_page").copied(),
+                    None,
+                    false,
+                    input.into(),
+                )
+                .and_then(checked_output),
+            ) {
+                if let Ok(response) = fs::read_to_string(&headers) {
+                    let mut current = (None, false);
+                    for line in response.lines() {
+                        let status = line
+                            .starts_with("HTTP/")
+                            .then(|| line.split_ascii_whitespace().nth(1));
+                        let exhausted = line.split_once(':').is_some_and(|(name, value)| {
+                            name.eq_ignore_ascii_case("x-ratelimit-remaining")
+                                && value.trim() == "0"
+                        });
+                        current = super::response_line(current, status, exhausted);
+                    }
+                    if let Some(message) = super::page_failure(current) {
+                        eprintln!("{message}");
+                    }
+                }
+                eprintln!("Failed to read releases for {repository} (page {page}).");
+                return Err(error);
+            }
+            Ok(headers)
+        }
+
+        // verus-boundary f06a531dbead0e47997f8e4e71f388f8feb6565f3533265235998a7fe6d2b529 Pass the returned header path to the resolver and decode its output for read_pages.
+        fn resolve(&mut self, headers: PathBuf) -> Result<String> {
+            let bytes = self.installer.external(
+                "page_state",
+                Command::new(self.seed)
+                    .current_dir(&self.installer.root)
+                    .args(["resolve-install-v1", "--page-state"])
+                    .arg(headers),
+                true,
+            )?;
+            let text = String::from_utf8_lossy(&bytes);
+            Ok(text.trim_end_matches('\n').to_owned())
+        }
     }
 
     impl Installer<'_> {
@@ -1832,86 +2033,22 @@ mod native {
             }
             Ok(PathBuf::from(OsString::from_vec(path)))
         }
-        // verus-boundary da67596419d66d398222c5ce93f9f8b34d18d0361b3b81d941aba3de6bbd124a Invoke curl and the resolver, decode header fields for response_line and emit the page_failure diagnostic.
+        // verus-boundary 8099aa1d6b93051516c661602d497e3d2f3a2c94783d03e6fbef906a84d6eefc Create the host directory, supply the read_pages adapter and format pagination errors.
         fn host_pages(&self, seed: &Path, repository: &str, pages: &Path) -> Result<()> {
-            use std::io::Seek;
             self.file_command("pages", Command::new("mkdir").arg(pages))?;
-            let mut page = 1u64;
-            loop {
-                let headers = pages.join(format!("{page:020}.headers"));
-                let body = pages.join(format!("{page:020}.json"));
-                let mut curl = Command::new("curl");
-                curl.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");
-                curl.current_dir(&self.root).args([
-                    "--disable",
-                    "--proto",
-                    "=https",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                ]);
-                // The credential is delivered on stdin just as in the original curl invocation.
-                let mut input = tempfile::tempfile()?;
-                if let Some(token) = &self.token {
-                    use std::os::unix::ffi::OsStrExt;
-                    curl.args(["-H", "@-"]);
-                    input.write_all(b"Authorization: Bearer ")?;
-                    input.write_all(token.as_bytes())?;
+            let mut source = HostPages {
+                installer: self,
+                seed,
+                repository,
+                pages,
+            };
+            super::read_pages(&mut source).map_err(|fault| match fault {
+                super::PageError::Command(error) => error,
+                super::PageError::Invalid(state) => {
+                    format!("Unexpected release page state: {state}").into()
                 }
-                input.write_all(b"\n")?;
-                input.rewind()?;
-                curl.arg("-D").arg(&headers).arg("-o").arg(body)
-                    .arg(format!("https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"));
-                self.export_to(&mut curl);
-                if let Err(error) = report_error(
-                    shell_input(
-                        &self.root,
-                        &mut curl,
-                        self.plan.command_lines.get("fetch_page").copied(),
-                        None,
-                        false,
-                        input.into(),
-                    )
-                    .and_then(checked_output),
-                ) {
-                    if let Ok(response) = fs::read_to_string(&headers) {
-                        let mut current = (None, false);
-                        for line in response.lines() {
-                            let status = line
-                                .starts_with("HTTP/")
-                                .then(|| line.split_ascii_whitespace().nth(1));
-                            let exhausted = line.split_once(':').is_some_and(|(name, value)| {
-                                name.eq_ignore_ascii_case("x-ratelimit-remaining")
-                                    && value.trim() == "0"
-                            });
-                            current = super::response_line(current, status, exhausted);
-                        }
-                        if let Some(message) = super::page_failure(current) {
-                            eprintln!("{message}");
-                        }
-                    }
-                    eprintln!("Failed to read releases for {repository} (page {page}).");
-                    return Err(error);
-                }
-                let bytes = self.external(
-                    "page_state",
-                    Command::new(seed)
-                        .current_dir(&self.root)
-                        .args(["resolve-install-v1", "--page-state"])
-                        .arg(headers),
-                    true,
-                )?;
-                let text = String::from_utf8_lossy(&bytes);
-                let state = text.trim_end_matches('\n');
-                match super::advance_page(page, state) {
-                    super::PageResult::Continue(next) => page = next,
-                    super::PageResult::Complete => return Ok(()),
-                    super::PageResult::Invalid => {
-                        return fail(format!("Unexpected release page state: {state}"));
-                    }
-                    super::PageResult::Overflow => return fail("Release page count overflow"),
-                }
-            }
+                super::PageError::Overflow => "Release page count overflow".to_owned().into(),
+            })
         }
         // verus-boundary 97b61822dd543b60649bc655cb5c9a5322fb68cc6d541143e130fa702f9fab3b Download and verify the seed, obtain pages per page_source and invoke the resolver with resolver_flag.
         fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {

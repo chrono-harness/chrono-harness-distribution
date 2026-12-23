@@ -2162,6 +2162,29 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
         record("fixture", "1.2.3") + &record("profile", "2.1.0-alpha.1")
     );
     let prior = fs::read(&receipt).unwrap();
+    // An absent executable permits public lookups. A non-executable entry
+    // on the same isolated PATH must fail before any release API request.
+    let (anonymous, stderr) = run(&[], 0);
+    assert!(stderr.is_empty());
+    assert!(
+        anonymous
+            .iter()
+            .any(|(_, args)| args.iter().any(|a| a == "--page-state"))
+    );
+    let gh = stage.path().join("gh");
+    fs::write(&gh, []).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o600)).unwrap();
+    let (denied, stderr) = run(&[], 1);
+    assert_eq!(
+        stderr,
+        format!("{}\n", std::io::Error::from_raw_os_error(13)).as_bytes()
+    );
+    assert!(denied.iter().all(|(_, args)| {
+        args.iter()
+            .all(|a| !a.starts_with("https://api.github.com/") && a != "--page-state")
+    }));
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    fs::remove_file(gh).unwrap();
     symlink(model, stage.path().join("gh")).unwrap();
     for selection in ["host-receipt", "receipt"] {
         plan["selection"] = json!(selection);
@@ -2237,6 +2260,49 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     }
     plan["selection"] = json!("host-receipt");
     save(&request, &plan);
+    for (failure, code, expected) in [
+        (
+            "fetch",
+            22,
+            "curl fixture failed\nFailed to read releases for example/project (page 2).\n",
+        ),
+        ("resolve", 17, "page resolver failed\n"),
+        ("invalid", 1, "Unexpected release page state: next \n"),
+    ] {
+        let (calls, stderr) = run(&[("FIXTURE_SECOND_PAGE", failure)], code);
+        assert_eq!(stderr, expected.as_bytes(), "{failure}");
+        let mut order = Vec::new();
+        for (_, args) in &calls {
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a == "--fresh-mise-tool" || a == "--download-pages")
+            );
+            if args
+                .iter()
+                .any(|a| a.starts_with("https://api.github.com/"))
+            {
+                order.push(if args.last().unwrap().ends_with("&page=1") {
+                    "fetch 1"
+                } else {
+                    "fetch 2"
+                });
+            }
+            if args.iter().any(|a| a == "--page-state") {
+                let header = Path::new(args.last().unwrap());
+                let page = if header.ends_with("00000000000000000001.headers") {
+                    "read 1"
+                } else {
+                    assert!(header.ends_with("00000000000000000002.headers"));
+                    "read 2"
+                };
+                order.push(page);
+            }
+        }
+        let expected = ["fetch 1", "read 1", "fetch 2", "read 2"];
+        assert_eq!(order, &expected[..if failure == "fetch" { 3 } else { 4 }]);
+        assert_eq!(fs::read(&receipt).unwrap(), prior);
+    }
     for (response, message) in [
         (
             "HTTP/1.1 200 Connection established\r\nX-RateLimit-Remaining: 0\r\n\r\nHTTP/2 403\r\nX-RateLimit-Remaining: 7\r\n",
