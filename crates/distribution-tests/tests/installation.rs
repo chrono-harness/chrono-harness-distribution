@@ -2391,6 +2391,46 @@ fn foreign_installation_preserves_the_first_missing_source_before_channel_select
     let both = invoke(&host);
     assert_eq!(both.status.code(), Some(1));
     assert_eq!(both.stderr, invalid_channel);
+    // Empty plans still source a foreign request before taking the plain
+    // install path. A bad channel is irrelevant on that path.
+    let request = package.join("request.json");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+    plan["tools"] = json!([]);
+    save(&request, &plan);
+    let caller = host.canonicalize().unwrap();
+    let calls = caller.join("calls");
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        stage.path().join("mise"),
+    )
+    .unwrap();
+    let mut plain = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+    plain
+        .args(["install-mise", "--host-root"])
+        .arg(&caller)
+        .arg("--request-root")
+        .arg(&package)
+        .args(["--request", "request.json"])
+        .env("PATH", stage.path())
+        .env("CHRONO_TOOL_CHANNEL", "invalid!")
+        .env("CHRONO_PUBLIC_SH_ENTRY", public_entry)
+        .env("CHRONO_MISE_FIXTURE", &caller);
+    fs::remove_file(caller.join("policy.sh")).unwrap();
+    let denied = plain.output().unwrap();
+    assert_eq!(
+        denied.status.code(),
+        Some(if cfg!(target_os = "macos") { 1 } else { 2 })
+    );
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("./policy.sh"));
+    assert!(!calls.exists());
+    fs::write(caller.join("policy.sh"), b"").unwrap();
+    let installed = plain.output().unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    assert!(installed.stdout.is_empty() && installed.stderr.is_empty());
+    assert_eq!(
+        fs::read_to_string(calls).unwrap(),
+        "[\"mise\",[\"install\"]]\n"
+    );
 }
 
 #[cfg(test)]
@@ -2957,6 +2997,62 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
         record("fixture", "1.2.3") + &record("profile", "2.1.0-alpha.1")
     );
     let prior = fs::read(&receipt).unwrap();
+    // A failed seed has already created both host scratch directories.
+    // Keep failed cleanup fixtures inside this test's private parent.
+    let parent = stage.path().canonicalize().unwrap();
+    for (fault, code, count) in [("", 1, 2), ("work", 25, 1), ("downloads", 26, 2)] {
+        let (calls, stderr) = run(
+            &[
+                ("TMPDIR", parent.to_str().unwrap()),
+                ("FIXTURE_BAD_SEED", "1"),
+                ("FIXTURE_CLEANUP_FAIL", fault),
+            ],
+            code,
+        );
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert_eq!(stderr.matches("SHA-256 mismatch").count(), 1, "{stderr}");
+        if !fault.is_empty() {
+            assert!(stderr.ends_with(&format!("cannot remove {fault}\n")));
+        }
+        let removed: Vec<_> = calls
+            .iter()
+            .filter(|(name, args)| name == "rm" && args[0] == "-rf")
+            .map(|(_, args)| {
+                assert_eq!(args[1], "--");
+                Path::new(&args[2])
+            })
+            .collect();
+        assert_eq!(removed.len(), count, "{calls:?}");
+        let work = removed[0];
+        assert_eq!(
+            work.parent(),
+            Some(config.canonicalize().unwrap().as_path())
+        );
+        assert_eq!(work.exists(), fault == "work");
+        let seed = Path::new(
+            calls
+                .iter()
+                .find(|(name, _)| name == "curl")
+                .unwrap()
+                .1
+                .last()
+                .unwrap(),
+        );
+        let downloads = seed.parent().unwrap();
+        assert_eq!(downloads.parent(), Some(parent.as_path()));
+        if count == 2 {
+            assert_eq!(removed[1], downloads);
+        }
+        assert_eq!(downloads.exists(), !fault.is_empty());
+        assert!(calls.iter().all(|(name, _)| name != "chrono-host-release"));
+        assert_eq!(fs::read(&receipt).unwrap(), prior);
+        if work.exists() {
+            fs::remove_dir_all(work).unwrap();
+        }
+        if downloads.exists() {
+            fs::remove_dir_all(downloads).unwrap();
+        }
+    }
     // Scratch cleanup uses rm -rf. Only the selected file and the legacy
     // projection may be touched by the publication commands below.
     let operations = |calls: &[(String, Vec<String>)]| {
