@@ -2994,6 +2994,35 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
         "custom/install.sh: 103: mise: not found\n"
     };
     assert_eq!(absent.stderr, expected.as_bytes());
+    // A line or script name alone cannot identify a source location.
+    let plain = if cfg!(target_os = "macos") {
+        "mise: command not found\n"
+    } else {
+        "mise: not found\n"
+    };
+    let no_entry = cmd.env_remove("CHRONO_PUBLIC_SH_ENTRY").output().unwrap();
+    assert_eq!(no_entry.status.code(), Some(127));
+    assert_eq!(no_entry.stderr, plain.as_bytes());
+    cmd.env("CHRONO_PUBLIC_SH_ENTRY", "custom/install.sh");
+    let request = harness.join("request.json");
+    let previous = fs::read(&request).unwrap();
+    let mut plan: Value = serde_json::from_slice(&previous).unwrap();
+    plan.as_object_mut().unwrap().remove("mise_settings_line");
+    save(&request, &plan);
+    let no_line = cmd.output().unwrap();
+    assert_eq!(no_line.status.code(), Some(127));
+    assert_eq!(no_line.stderr, plain.as_bytes());
+    fs::write(&request, previous).unwrap();
+
+    // A loop in the isolated command path is a different launch error.
+    symlink("mise", empty.join("mise")).unwrap();
+    let cycle = cmd.output().unwrap();
+    assert_eq!(cycle.status.code(), Some(1));
+    assert!(cycle.stdout.is_empty());
+    let error = std::io::Error::from_raw_os_error(libc::ELOOP);
+    assert_eq!(cycle.stderr, format!("{error}\n").as_bytes());
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    fs::remove_file(empty.join("mise")).unwrap();
     fs::write(empty.join("mise"), b"not executable").unwrap();
     let denied = cmd.output().unwrap();
     let (code, message) = if cfg!(target_os = "macos") {
