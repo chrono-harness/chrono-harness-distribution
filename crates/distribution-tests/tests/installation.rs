@@ -2994,6 +2994,50 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
         "custom/install.sh: 103: mise: not found\n"
     };
     assert_eq!(absent.stderr, expected.as_bytes());
+    // A line or script name alone cannot identify a source location.
+    let plain = if cfg!(target_os = "macos") {
+        "mise: command not found\n"
+    } else {
+        "mise: not found\n"
+    };
+    let no_entry = cmd.env_remove("CHRONO_PUBLIC_SH_ENTRY").output().unwrap();
+    assert_eq!(no_entry.status.code(), Some(127));
+    assert_eq!(no_entry.stderr, plain.as_bytes());
+    cmd.env("CHRONO_PUBLIC_SH_ENTRY", "custom/install.sh");
+    let request = harness.join("request.json");
+    let previous = fs::read(&request).unwrap();
+    let mut plan: Value = serde_json::from_slice(&previous).unwrap();
+    plan.as_object_mut().unwrap().remove("mise_settings_line");
+    save(&request, &plan);
+    let no_line = cmd.output().unwrap();
+    assert_eq!(no_line.status.code(), Some(127));
+    assert_eq!(no_line.stderr, plain.as_bytes());
+    fs::write(&request, previous).unwrap();
+
+    // PATH lookup can skip a cyclic link or report the loop directly.
+    // Observe the same isolated launch independently of the installer.
+    symlink("mise", empty.join("mise")).unwrap();
+    let launch = Command::new("mise")
+        .args(["settings", "get", "disable_tools"])
+        .env("PATH", &empty)
+        .current_dir(&root)
+        .output()
+        .unwrap_err();
+    let cycle = cmd.output().unwrap();
+    assert!(cycle.stdout.is_empty());
+    match launch.raw_os_error() {
+        Some(libc::ENOENT) => {
+            assert_eq!(cycle.status.code(), Some(127));
+            assert_eq!(cycle.stderr, expected.as_bytes());
+        }
+        Some(libc::ELOOP) => {
+            assert_eq!(cycle.status.code(), Some(1));
+            assert_eq!(cycle.stderr, format!("{launch}\n").as_bytes());
+        }
+        _ => panic!("unexpected cyclic lookup failure: {launch}"),
+    }
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+    fs::remove_file(empty.join("mise")).unwrap();
     fs::write(empty.join("mise"), b"not executable").unwrap();
     let denied = cmd.output().unwrap();
     let (code, message) = if cfg!(target_os = "macos") {

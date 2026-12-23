@@ -1053,6 +1053,75 @@ pub fn shell_lookup_status(missing: bool, denied: bool, macos: bool) -> (code: u
     if missing || (denied && !macos) { 127 } else { 1 }
 }
 
+struct Lookup {
+    status: u8,
+    search_path: bool,
+    reason: &'static str,
+}
+
+/// Preserve other IO errors. Only macOS reports the path of a denied program.
+fn lookup_error(missing: bool, denied: bool, macos: bool) -> (out: Option<Lookup>)
+    ensures match out {
+        None => !missing && !denied,
+        Some(info) => {
+            &&& missing || denied
+            &&& info.status == if missing || !macos { 127u8 } else { 1u8 }
+            &&& info.search_path == (macos && denied)
+            &&& info.reason@ == if !missing { "Permission denied"@ }
+                else if macos { "command not found"@ } else { "not found"@ }
+        },
+    },
+{
+    if !missing && !denied { return None; }
+    let reason = match (missing, macos) {
+        (true, true) => "command not found",
+        (true, false) => "not found",
+        (false, _) => "Permission denied",
+    };
+    Some(Lookup {
+        status: shell_lookup_status(missing, denied, macos),
+        search_path: macos && denied,
+        reason,
+    })
+}
+
+/// A sourced definition can replace an existing location, never create one.
+fn shell_location<T>(macos: bool, entry: Option<T>, definition: Option<T>, line: Option<u64>)
+    -> (out: Option<(T,u64)>)
+    ensures out == match (entry, line) {
+        (Some(path), Some(n)) => Some((
+            if macos && definition is Some { definition.unwrap() } else { path }, n)),
+        _ => None,
+    },
+{
+    let (Some(path), Some(n)) = (entry, line) else { return None; };
+    if macos {
+        if let Some(source) = definition { return Some((source,n)); }
+    }
+    Some((path,n))
+}
+
+/// The outer installer must see the original exit without a second copy of the message.
+fn report_once<T,F:FnOnce(String)>(result: Result<T,Failure>, emit: F)
+    -> (out: Result<T,Failure>)
+    requires result matches Err(e) ==> (e.message matches Some(text) ==> emit.requires((text,))),
+    ensures match result {
+        Ok(value) => out == Ok::<T,Failure>(value),
+        Err(e) => {
+            &&& out matches Err(rest) && rest.status == e.status && rest.message is None
+            &&& e.message matches Some(text) ==> emit.ensures((text,),())
+        },
+    },
+{
+    match result {
+        Ok(value) => Ok(value),
+        Err(e) => {
+            if let Some(text) = e.message { emit(text); }
+            Err(Failure { status: e.status, message: None })
+        },
+    }
+}
+
 /// Compare the entire registered command prefix before selecting a binding.
 pub fn registered_prefix(program: &[u8], prefix: &[u8]) -> (selected: bool)
     ensures selected == (prefix.len() <= program.len() &&
@@ -1728,7 +1797,7 @@ mod native {
         shell_io(root, command, source_line, definition, stdin, stdout)
     }
 
-    // verus-boundary 6a7b3aac0c3f66b99c8a865813dcd1e068997172cc529b51c2d7bf315fd9e098 Connect process stdio and render Unix launch errors with the registered shell source and shell_lookup_status.
+    // verus-boundary 00ca57a295ba36e63bc0687bc04d374d790a3cc1be544436ceb922ce2fea01f7 Connect process stdio, observe Unix errors and PATH entries, and format the result of lookup_error and shell_location.
     fn shell_io(
         root: &Path,
         command: &mut Command,
@@ -1750,12 +1819,12 @@ mod native {
             Err(error) => {
                 let missing = error.kind() == io::ErrorKind::NotFound;
                 let denied = error.kind() == io::ErrorKind::PermissionDenied;
-                if !missing && !denied {
-                    return Err(error.into());
-                }
                 let macos = cfg!(target_os = "macos");
+                let Some(info) = super::lookup_error(missing, denied, macos) else {
+                    return Err(error.into());
+                };
                 let mut program = PathBuf::from(&name);
-                if macos && denied {
+                if info.search_path {
                     if let Some(path) = env::var_os("PATH").and_then(|path| {
                         env::split_paths(&path)
                             .map(|dir| dir.join(&name))
@@ -1764,21 +1833,15 @@ mod native {
                         program = path;
                     }
                 }
-                let reason = match (missing, macos) {
-                    (true, true) => "command not found",
-                    (true, false) => "not found",
-                    (false, _) => "Permission denied",
-                };
-                let mut message = format!("{}: {reason}", program.display());
-                if let (Some(entry), Some(line)) =
-                    (env::var_os("CHRONO_PUBLIC_SH_ENTRY"), source_line)
-                {
-                    let entry = if macos {
-                        definition.unwrap_or_else(|| Path::new(&entry))
-                    } else {
-                        Path::new(&entry)
-                    }
-                    .display();
+                let mut message = format!("{}: {}", program.display(), info.reason);
+                let entry = env::var_os("CHRONO_PUBLIC_SH_ENTRY");
+                if let Some((source, line)) = super::shell_location(
+                    macos,
+                    entry.as_deref().map(Path::new),
+                    definition,
+                    source_line,
+                ) {
+                    let entry = source.display();
                     message = if macos {
                         format!("{entry}: line {line}: {message}")
                     } else {
@@ -1786,7 +1849,7 @@ mod native {
                     };
                 }
                 Err(Failure {
-                    status: super::shell_lookup_status(missing, denied, macos),
+                    status: info.status,
                     message: Some(message),
                 })
             }
@@ -1849,14 +1912,9 @@ mod native {
         }
     }
 
-    // verus-boundary c07c1ef84c1754012fa0dddec6493ab61cd380b8efac3c1477126f39dcfeb7d2 Emit the optional diagnostic once to stderr and return the error without that message.
+    // verus-boundary 1d4ba52d0132bb10b7c272ca1834511ef7e50ceff8b2270c056212234e685f59 Bind report_once to the installer's stderr.
     fn report_error<T>(result: Result<T>) -> Result<T> {
-        result.map_err(|mut failure| {
-            if let Some(message) = failure.message.take() {
-                eprintln!("{message}");
-            }
-            failure
-        })
+        super::report_once(result, |message| eprintln!("{message}"))
     }
     struct Selected {
         name: String,
