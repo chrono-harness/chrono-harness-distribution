@@ -507,33 +507,32 @@ struct StageDiscard<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for StageDiscard<'_> {
-    // verus-boundary 0418e4b996ee07fc81ea5518ae8eb91b0c6278a2218a5388a1f29ba95eb9a06d Bind discard_steps to metadata, directory enumeration and removal. cleanup_entry and record_entry determine inventory acceptance before any deletion.
+    // verus-boundary 68f47c6d27f4b41ed569a74276976f4c11a52f743a555f20f65ec5f62aae7fb2 Supply native metadata, lock and marker observations to stage_directory, retain_stage_lease and stage_owner. Bind cleanup_entry and record_entry to directory enumeration before removal.
     fn apply(&mut self, step: asset_identity::DiscardStep) -> io::Result<bool> {
         use asset_identity::DiscardStep;
         match step {
             DiscardStep::DirectoryAge => {
                 let meta = fs::symlink_metadata(self.path)?;
-                return Ok(meta.is_dir()
-                    && asset_identity::install_stage_expired(
-                        self.keep.as_secs(),
-                        meta.modified()?.elapsed().ok().map(|age| age.as_secs()),
-                    ));
+                return asset_identity::stage_directory(meta.is_dir(), self.keep.as_secs(), || {
+                    Ok(meta.modified()?.elapsed().ok().map(|age| age.as_secs()))
+                });
             }
             DiscardStep::Lease => {
+                use asset_identity::StageLock;
                 let lease = File::open(self.path)?;
-                match lease.try_lock() {
-                    Ok(()) => self.lease = Some(lease),
-                    Err(fs::TryLockError::WouldBlock) => return Ok(false),
-                    Err(fs::TryLockError::Error(e)) => return Err(e),
-                }
+                let lock = match lease.try_lock() {
+                    Ok(()) => StageLock::Acquired(lease),
+                    Err(fs::TryLockError::WouldBlock) => StageLock::Busy,
+                    Err(fs::TryLockError::Error(e)) => StageLock::Failed(e),
+                };
+                return asset_identity::retain_stage_lease(&mut self.lease, lock);
             }
             DiscardStep::Owner => {
-                let marker = match fs::symlink_metadata(&self.owned) {
-                    Ok(marker) => marker,
-                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-                    Err(e) => return Err(e),
-                };
-                return Ok(same_file(&fs::metadata(self.gate)?, &marker));
+                return asset_identity::stage_owner(
+                    fs::symlink_metadata(&self.owned),
+                    |e| e.kind() == ErrorKind::NotFound,
+                    |marker| Ok(same_file(&fs::metadata(self.gate)?, &marker)),
+                );
             }
             DiscardStep::Inventory => {
                 for item in fs::read_dir(self.path)? {
