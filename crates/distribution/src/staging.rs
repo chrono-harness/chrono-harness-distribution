@@ -518,15 +518,16 @@ struct DirectoryEntries<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::StageEntries<PathBuf, io::Error> for DirectoryEntries<'_> {
-    // verus-boundary 238acf02ec7e57297fb280d922f08ca7949f5eae32fa94a6e18280f90b7d7c08 Supply one ReadDir item, marker identity, encoded name and native type result to entry_regular and cleanup_entry.
+    // verus-boundary 9201308982bf59c3da96d48865a5d0783e3db65acd2b046272fc6ec6a15833d8 Supply one ReadDir item, marker identity, encoded name and native type result to entry_regular and cleanup_entry.
     fn next(&mut self) -> Option<io::Result<(PathBuf, asset_identity::CleanupEntry)>> {
         self.items.next().map(|item| {
             let item = item?;
             let path = item.path();
             let marker = path == self.marker;
             let name = item.file_name();
-            let regular =
-                asset_identity::entry_regular(marker, || Ok(item.file_type()?.is_file()))?;
+            let regular = asset_identity::entry_regular(marker, || {
+                item.file_type().map(|kind| kind.is_file())
+            })?;
             let action = asset_identity::cleanup_entry(marker, regular, name.as_encoded_bytes());
             Ok((path, action))
         })
