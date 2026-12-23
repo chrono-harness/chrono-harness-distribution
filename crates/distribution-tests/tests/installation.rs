@@ -3204,7 +3204,30 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
         );
     };
     // No lock argument here. A missing lock must not mask invalid input.
+    let (header, rest) = selection.split_at(selection.find("    - id: one").unwrap());
+    let (one, rest) = rest.split_at(rest.find("    - id: two").unwrap());
+    let (two, publish) = rest.split_at(rest.find("    - shell:").unwrap());
+    let (mapping, commands) = publish.split_at(publish.find("        printf").unwrap());
+    let (line_a, line_b) = commands.split_once('\n').unwrap();
+    let invalid_publication = "unsupported historical environment publication";
     for (other, reason) in [
+        (
+            format!("{header}{publish}{one}{two}"),
+            "expected fixed components followed by their environment mapping",
+        ),
+        (
+            format!("{header}{one}{publish}{publish}"),
+            "unexpected component step",
+        ),
+        (
+            format!("{header}{one}{two}{mapping}{line_a}\n{line_a}\n"),
+            invalid_publication,
+        ),
+        (format!("{selection}{line_a}\n"), invalid_publication),
+        (
+            format!("{header}{one}{two}{mapping}{line_b}"),
+            invalid_publication,
+        ),
         (
             selection.replace("chrono-harness/first@", "unknown/first@"),
             "unregistered component unknown/first",
@@ -3264,6 +3287,96 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
         rejected_before_fetch(cmd.output().unwrap(), reason);
     }
     fs::write(&bindings, serde_json::to_vec(&registered).unwrap()).unwrap();
+    let recipe = |repo: &str, tools: &[&str]| {
+        tools.iter().map(|tool|{
+            let digest=hex::encode(Sha256::digest(tool.as_bytes()));
+            format!("[tools.\"http:{tool}\"]\nbin=\"{tool}\"\n[tools.\"http:{tool}\".platforms]\nlinux-x64={{url=\"https://github.com/chrono-harness/{repo}/releases/download/v1/{tool}\",checksum=\"sha256:{digest}\"}}\n")
+        }).collect::<String>()
+    };
+    let first_recipe = recipe("first", &["first", "helper"]);
+    let second_recipe = recipe("second", &["second"]);
+    fs::write(root.join("first"), &first_recipe).unwrap();
+    fs::write(root.join("second"), &second_recipe).unwrap();
+    // Selection order differs from registry order and from the permitted printf order.
+    fs::write(&action, format!("{header}{two}{one}{publish}")).unwrap();
+    let done = cmd.output().unwrap();
+    assert!(
+        done.status.success() && done.stderr.is_empty() && done.stdout.is_empty(),
+        "{done:?}"
+    );
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    let urls: Vec<_> = calls.lines().collect();
+    assert_eq!(urls.len(), 5);
+    assert!(urls[0].contains("/second/") && urls[1].contains("/second?request="));
+    assert!(urls[2].contains("/first/") && urls[3].contains("/first?request="));
+    assert!(urls[4].contains("/helper?request="));
+    let saved: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .as_encoded_bytes()
+                .starts_with(b"chrono-component-pins.")
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(fs::read_dir(&saved[0]).unwrap().count(), 2);
+    for (name, digit, bytes) in [
+        ("first", "1", &first_recipe),
+        ("second", "2", &second_recipe),
+    ] {
+        let path = saved[0].join(format!("{name}-{}.toml", digit.repeat(40)));
+        assert_eq!(fs::read(path).unwrap(), bytes.as_bytes());
+    }
+    let values = fs::read_to_string(&environment).unwrap();
+    let rows: Vec<_> = values.lines().collect();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], "previous=value");
+    for (line, key, name) in [(rows[1], "SECOND", "second"), (rows[2], "FIRST", "first")] {
+        let path = Path::new(
+            line.strip_prefix(&format!("CHRONO_CI_{key}_EXECUTABLE="))
+                .unwrap(),
+        );
+        assert_eq!(path.file_name().unwrap(), name);
+        assert_eq!(fs::read(path).unwrap(), name.as_bytes());
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    fs::write(&environment, "previous=value\n").unwrap();
+    fs::write(&action, selection).unwrap();
+    fs::remove_file(root.join("calls")).unwrap();
+    let check_final_failure = |result: std::process::Output, code: i32, message: &[u8]| {
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr, message);
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 5);
+        assert!(calls.lines().last().unwrap().contains("/second?request="));
+        assert_eq!(fs::read(&environment).unwrap(), b"previous=value\n");
+        fs::remove_file(root.join("calls")).unwrap();
+    };
+    check_final_failure(
+        cmd.env("FIXTURE_LAST_ASSET_FAIL", "1").output().unwrap(),
+        37,
+        b"",
+    );
+    cmd.env_remove("FIXTURE_LAST_ASSET_FAIL");
+    let hash = hex::encode(Sha256::digest(b"second"));
+    fs::write(
+        root.join("second"),
+        second_recipe.replace(&hash, &"0".repeat(64)),
+    )
+    .unwrap();
+    check_final_failure(cmd.output().unwrap(), 1, b"");
+    fs::write(root.join("second"), &second_recipe).unwrap();
+    let mut missing = registered.clone();
+    missing["components"][1]["program"] = json!("absent");
+    save(&bindings, &missing);
+    check_final_failure(cmd.output().unwrap(), 1, b"missing executable absent\n");
+    save(&bindings, &registered);
     cmd.arg("--actions-lock")
         .arg(&lock)
         .args(["--workflow", ".github/workflows/check.yml"]);
@@ -3328,14 +3441,8 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
     valid["dependencies"][&second]["hostname"] = json!("github.com");
     valid["workflows"][".github/workflows/check.yml"] = json!([null, second, first, "other"]);
     fs::write(&lock, serde_json::to_vec(&valid).unwrap()).unwrap();
-    let recipe = |repo: &str, tools: &[&str]| {
-        tools.iter().map(|tool|{
-            let digest=hex::encode(Sha256::digest(tool.as_bytes()));
-            format!("[tools.\"http:{tool}\"]\nbin=\"{tool}\"\n[tools.\"http:{tool}\".platforms]\nlinux-x64={{url=\"https://github.com/chrono-harness/{repo}/releases/download/v1/{tool}\",checksum=\"sha256:{digest}\"}}\n")
-        }).collect::<String>()
-    };
-    let first = recipe("first", &["first", "helper"]);
-    let second = recipe("second", &["second"]);
+    let first = first_recipe;
+    let second = second_recipe;
     for invalid in [
         first.replace("bin=\"helper\"", "bin=\"first\""),
         first.replace("/v1/helper", "/v1/.."),

@@ -60,6 +60,34 @@ fn download_stops_on_success_or_terminal_error() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn fixed_components_stop_at_first_failure_and_attempt_one_complete_append() {
+    use chrono_distribution::mise_install::{install_fixed_plan, match_environment};
+    let plan = [2, 1, 3];
+    for (stop, code, count) in [(2, 37, 1), (1, 37, 2), (3, 37, 3), (0, 23, 3)] {
+        let mut probe = Components {
+            stop,
+            calls: vec![],
+            output: vec![],
+        };
+        assert_eq!(install_fixed_plan(&mut probe, &plan), Err(code));
+        assert_eq!(
+            probe.calls.iter().map(|v| v.0).collect::<Vec<_>>(),
+            plan[..count]
+        );
+        if stop == 0 {
+            assert_eq!(probe.output, [("B=b\nA=a\nC=c\n".to_string(), Err(23))]);
+        } else {
+            assert!(probe.output.is_empty());
+        }
+    }
+    let a = "A".to_string();
+    let b = "B".to_string();
+    assert!(!match_environment(&[a.clone(), a.clone()], &["A", "B"]));
+    assert!(match_environment(&[b, a], &["A", "B"]));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn signal_installation_restores_only_the_successful_prefix() {
     use TrapEvent::{Read, Restore, Set};
     use chrono_distribution::mise_install::install_traps;
@@ -1015,6 +1043,37 @@ fn installation_replacement_and_reuse_boundaries() {
 use policy::mise_install::{TrapEvent,TrapSystem,restore_traps};
 #[cfg(not(verus_keep_ghost))]
 use chrono_distribution::mise_install::{TrapEvent,TrapSystem,restore_traps};
+
+#[cfg(verus_keep_ghost)]
+use policy::mise_install::FixedInstall;
+#[cfg(not(verus_keep_ghost))]
+use chrono_distribution::mise_install::FixedInstall;
+
+struct Components {
+    stop:u8,
+    calls:Vec<(u8,Result<String,u8>)>,
+    output:Vec<(String,Result<(),u8>)>,
+}
+
+impl FixedInstall<u8,u8> for Components {
+    closed spec fn installs(&self) -> Seq<(u8,Result<String,u8>)> { self.calls@ }
+    closed spec fn writes(&self) -> Seq<(Seq<char>,Result<(),u8>)> {
+        self.output@.map_values(|pair:(String,Result<(),u8>)| (pair.0@,pair.1))
+    }
+
+    fn install_one(&mut self,item:&u8) -> Result<String,u8> {
+        let line = match *item { 1 => "A=a\n", 2 => "B=b\n", _ => "C=c\n" };
+        let result = if *item == self.stop { Err(37) } else { Ok(line.to_string()) };
+        self.calls.push((*item,result.clone()));
+        result
+    }
+
+    fn append_rows(&mut self,rows:&str) -> Result<(),u8> {
+        self.output.push((rows.to_string(),Err(23)));
+        assert(self.writes() =~= old(self).writes().push((rows@,Err(23))));
+        Err(23)
+    }
+}
 
 struct SignalProbe {
     log: Vec<TrapEvent<i32,u8>>,

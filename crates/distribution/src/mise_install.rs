@@ -106,10 +106,200 @@ pub fn output_binding(expression:Option<&String>, expected:&String) -> (valid:bo
 { match expression { Some(s) => s.as_str() == expected.as_str(), None => false } }
 
 /// Every expected environment write must occur exactly once, in any order.
-/// The adapter supplies membership observations by removing lines from the set.
+/// match_environment counts the declared lines still absent from the script.
 pub fn published_environment(lines:usize, expected:usize, remaining:usize) -> (valid:bool)
     ensures valid == (lines == expected && remaining == 0),
 { lines == expected && remaining == 0 }
+
+/// The final step alone publishes. A missing or misplaced publisher cannot
+/// be replaced by an earlier step with the same shape.
+fn publication_step<'a,T,P,F:Fn(&'a T)->Option<&'a P>>(steps:&'a [T], read:F)
+    -> (out:Option<(&'a P,&'a [T])>)
+    requires steps.len() > 0 ==> read.requires((&steps[steps.len()-1],)),
+    ensures if steps.len() == 0 { out is None } else { match out {
+        None => read.ensures((&steps[steps.len()-1],),None::<&P>),
+        Some((publisher,prefix)) => prefix@ == steps@.drop_last()
+            && read.ensures((&steps[steps.len()-1],),Some(publisher)),
+    }},
+{
+    if steps.is_empty() { return None; }
+    let n = steps.len()-1;
+    let publisher = read(&steps[n])?;
+    Some((publisher,steps.split_at(n).0))
+}
+
+pub open spec fn environment_line(variable:Seq<char>) -> Seq<char> {
+    "printf '"@ + variable + "=%s\\n' \"$"@ + variable + "\" >> \"$GITHUB_ENV\""@
+}
+
+/// Keep the same order and cardinality for the selected pins and their declarations.
+fn record_component<T>(plan:&mut Vec<T>, expected:&mut Vec<String>, item:T, variable:&str)
+    ensures final(plan)@ == old(plan)@.push(item),
+        final(expected).len() == old(expected).len()+1,
+        final(expected)@.drop_last() == old(expected)@,
+        final(expected)@.last()@ == environment_line(variable@),
+{
+    let mut line = "printf '".to_string();
+    line.push_str(variable);
+    line.push_str("=%s\\n' \"$");
+    line.push_str(variable);
+    line.push_str("\" >> \"$GITHUB_ENV\"");
+    expected.push(line);
+    plan.push(item);
+    assert(expected@.drop_last() =~= old(expected)@);
+}
+
+pub open spec fn pending_lines(expected:Set<Seq<char>>, lines:Seq<&str>) -> Set<Seq<char>>
+    decreases lines.len(),
+{
+    if lines.len() == 0 { expected }
+    else { pending_lines(expected,lines.drop_last()).remove(lines.last()@) }
+}
+
+/// Every distinct expected line must be consumed. A duplicate cannot stand
+/// in for another line, and a complete set with extra lines is also rejected.
+pub fn match_environment<'a>(expected:&'a [String], lines:&[&'a str]) -> (ok:bool)
+    requires vstd::laws_cmp::obeys_cmp::<&str>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&str>(),
+    ensures ({
+        let required = expected@.map_values(|s:String| s@).to_set();
+        ok == (required.len() == expected.len() && lines.len() == expected.len()
+            && pending_lines(required,lines@).len() == 0)
+    }),
+{
+    let mut pending = std::collections::BTreeSet::new();
+    let mut count = 0usize;
+    assert(pending.deep_view() =~= Set::<Seq<char>>::empty());
+    for i in 0..expected.len()
+        invariant vstd::laws_cmp::obeys_cmp::<&str>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&str>(),
+            vstd::std_specs::btree::btree_set_inv(&pending),
+            pending.deep_view() == expected@.take(i as int).map_values(|s:String| s@).to_set(),
+            count == pending.deep_view().len(), count <= i,
+    {
+        let name = expected[i].as_str();
+        if pending.insert(name) { count += 1; }
+        proof {
+            let before = expected@.take(i as int).map_values(|s:String| s@);
+            let after = expected@.take(i+1).map_values(|s:String| s@);
+            assert(after =~= before.push(name@));
+            assert forall|key:Seq<char>| after.to_set().contains(key)
+                == before.to_set().insert(name@).contains(key) by {
+                if after.contains(key) {
+                    let j = choose|j:int| 0 <= j < after.len() && after[j] == key;
+                    if j < i { assert(before[j] == key); }
+                }
+                if before.contains(key) {
+                    let j = choose|j:int| 0 <= j < before.len() && before[j] == key;
+                    assert(after[j] == key);
+                }
+                assert(after[i as int] == name@);
+            }
+        }
+    }
+    assert(expected@.take(expected.len() as int) =~= expected@);
+    if count != expected.len() { return false; }
+    let ghost required = pending.deep_view();
+    for i in 0..lines.len()
+        invariant vstd::laws_cmp::obeys_cmp::<&str>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&str>(),
+            vstd::std_specs::btree::btree_set_inv(&pending),
+            pending.deep_view() == pending_lines(required,lines@.take(i as int)),
+            count == pending.deep_view().len(),
+    {
+        if pending.remove(&lines[i]) { count -= 1; }
+        assert(lines@.take(i+1).drop_last() =~= lines@.take(i as int));
+        assert(lines@.take(i+1).last() == lines[i as int]);
+    }
+    assert(lines@.take(lines.len() as int) =~= lines@);
+    published_environment(lines.len(),expected.len(),count)
+}
+
+/// Each install returns the environment row for exactly one selected component.
+/// The final call records one append request. The filesystem may split writes.
+pub trait FixedInstall<T,E> {
+    spec fn installs(&self) -> Seq<(T,Result<String,E>)>;
+    spec fn writes(&self) -> Seq<(Seq<char>,Result<(),E>)>;
+    fn install_one(&mut self, item:&T) -> (out:Result<String,E>)
+        ensures final(self).installs() == old(self).installs().push((*item,out)),
+            final(self).writes() == old(self).writes();
+    fn append_rows(&mut self, rows:&str) -> (out:Result<(),E>)
+        ensures final(self).writes() == old(self).writes().push((rows@,out)),
+            final(self).installs() == old(self).installs();
+}
+
+pub open spec fn installed_rows<T,E>(log:Seq<(T,Result<String,E>)>) -> Seq<char>
+    decreases log.len(),
+{
+    if log.len() == 0 { Seq::empty() }
+    else { installed_rows(log.drop_last()) + match log.last().1 { Ok(line) => line@, Err(_) => Seq::empty() } }
+}
+
+pub fn install_fixed_plan<T,E,I:FixedInstall<T,E>>(io:&mut I, items:&[T]) -> (result:Result<(),E>)
+    requires old(io).installs().len() == 0, old(io).writes().len() == 0, items.len() > 0,
+    ensures ({
+        let log = final(io).installs();
+        let writes = final(io).writes();
+        &&& 0 < log.len() <= items.len()
+        &&& forall|j:int| 0 <= j < log.len() ==> (#[trigger] log[j]).0 == items[j]
+            && (j+1 < log.len() ==> log[j].1 is Ok)
+        &&& match log.last().1 {
+            Err(error) => writes.len() == 0 && result == Err::<(),E>(error),
+            Ok(_) => log.len() == items.len() && writes == seq![(installed_rows(log),result)],
+        }
+    }),
+{
+    let mut rows = String::new();
+    for i in 0..items.len()
+        invariant items.len() > 0, io.installs().len() == i, io.writes().len() == 0,
+            installed_rows(io.installs()) == rows@,
+            forall|j:int| 0 <= j < i ==> (#[trigger] io.installs()[j]).0 == items[j] && io.installs()[j].1 is Ok,
+    {
+        let ghost prior = io.installs();
+        let next = io.install_one(&items[i]);
+        assert(io.installs().drop_last() =~= prior);
+        assert(io.installs().last() == (items[i as int],next));
+        assert forall|j:int| 0 <= j <= i implies (#[trigger] io.installs()[j]).0 == items[j]
+            && (j < i ==> io.installs()[j].1 is Ok) by {
+            if j < i { assert(io.installs()[j] == prior[j]); }
+        }
+        let line = next?;
+        rows.push_str(line.as_str());
+        assert(installed_rows(io.installs()) == rows@);
+    }
+    assert(io.installs()[items.len()-1].1 is Ok);
+    let result = io.append_rows(rows.as_str());
+    assert(io.writes() =~= seq![(rows@,result)]);
+    result
+}
+
+fn component_row(usable:bool, program:&str, variable:&str, path:Option<&str>)
+    -> (out:Result<String,Failure>)
+    ensures if !usable {
+        out matches Err(e) && e.status == 1 && (e.message matches Some(s)
+            && s@ == "missing executable "@ + program@)
+    } else { match path {
+        None => out matches Err(e) && e.status == 1 && (e.message matches Some(s)
+            && s@ == "invalid component path"@),
+        Some(p) => if forall|i:int| 0 <= i < p.spec_bytes().len() ==>
+            permitted(TextKind::Output,#[trigger] p.spec_bytes()[i]) {
+                out matches Ok(line) && line@ == variable@ + "="@ + p@ + "\n"@
+            } else { out matches Err(e) && e.status == 1 && (e.message matches Some(s)
+                && s@ == "invalid component environment path"@) },
+    }},
+{
+    if !usable {
+        let mut message = "missing executable ".to_string();
+        message.push_str(program);
+        return Err(diagnostic(message));
+    }
+    let Some(p) = path else { return Err(diagnostic("invalid component path".to_string())); };
+    if !permitted_text(TextKind::Output,p.as_bytes()) {
+        return Err(diagnostic("invalid component environment path".to_string()));
+    }
+    let mut line = variable.to_string();
+    line.push_str("=");
+    line.push_str(p);
+    line.push_str("\n");
+    Ok(line)
+}
 
 pub fn selected_executable(name:&[u8], regular:bool, executable:bool) -> (valid:bool)
     ensures valid == (spec_component_name(name@) && regular && executable),
@@ -3503,12 +3693,16 @@ mod native {
         Ok(registry)
     }
 
-    // verus-boundary 1b3284b95b21da99ec3a92004e50ca39777546b5fb2ed8624e864b7fbb76c9aa Decode YAML and measure unique environment writes for composite_layout, selected_component, output_binding and published_environment.
+    // verus-boundary 73b9ece1fe45be8f4c00b2875e11cec1e16dc629f4338c34afea95795870aac1 Supply YAML steps, registry and membership observations to publication_step, selected_component, output_binding, record_component and match_environment.
     fn fixed_plan<'a>(
         action: &Composite,
         registry: &'a BTreeMap<String, ComponentBinding>,
     ) -> Result<Vec<(&'a ComponentBinding, String)>> {
-        let Some((CompositeStep::Publish(publish), components)) = action.runs.steps.split_last()
+        let Some((publish, components)) =
+            super::publication_step(&action.runs.steps, |step| match step {
+                CompositeStep::Publish(publish) => Some(publish),
+                CompositeStep::Component(_) => None,
+            })
         else {
             return fail("expected fixed components followed by their environment mapping");
         };
@@ -3523,7 +3717,7 @@ mod native {
         )?;
         let mut ids = BTreeSet::new();
         let mut variables = BTreeSet::new();
-        let mut expected_writes = BTreeSet::new();
+        let mut expected_writes = Vec::with_capacity(components.len());
         let mut plan = Vec::new();
         for step in components {
             let CompositeStep::Component(step) = step else {
@@ -3552,21 +3746,15 @@ mod native {
                     binding.environment
                 ));
             }
-            expected_writes.insert(format!(
-                r#"printf '{}=%s\n' "${}" >> "$GITHUB_ENV""#,
-                binding.environment, binding.environment
-            ));
-            plan.push((binding, oid.to_owned()));
+            super::record_component(
+                &mut plan,
+                &mut expected_writes,
+                (binding, oid.to_owned()),
+                &binding.environment,
+            );
         }
-        let expected = expected_writes.len();
-        let lines = publish
-            .run
-            .lines()
-            .inspect(|line| {
-                expected_writes.remove(*line);
-            })
-            .count();
-        if !super::published_environment(lines, expected, expected_writes.len()) {
+        let lines: Vec<_> = publish.run.lines().take(components.len() + 1).collect();
+        if !super::match_environment(&expected_writes, &lines) {
             return fail("unsupported historical environment publication");
         }
         Ok(plan)
@@ -3607,7 +3795,7 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary aa87f359e660ff3b931287bf9d30c95b9014534dc2a1622028375c6e89609267 Read fixed_args paths and locked action recipes, install their assets and append permitted_text output lines to GITHUB_ENV.
+    // verus-boundary 74e3904942349ad115a89f5cbfdf5f9c8f068c0f31267a29fa9e24789c9eb837 Read fixed_args inputs and supply the selected plan, platform and recipe directory to install_fixed_plan after lock checks.
     pub fn run_fixed_components(args: &[String]) -> Result<()> {
         let locked = super::fixed_args(args).map_err(|e| Failure::from(e.to_owned()))?;
         let action_path = &args[1];
@@ -3632,13 +3820,22 @@ mod native {
             .prefix("chrono-component-pins.")
             .tempdir_in(action_env("RUNNER_TEMP")?)?
             .keep();
-        let mut published = String::new();
-        for (binding, oid) in components {
+        super::install_fixed_plan(&mut ComponentInstaller { recipes, platform }, &components)
+    }
+
+    struct ComponentInstaller {
+        recipes: PathBuf,
+        platform: &'static str,
+    }
+
+    impl super::FixedInstall<(&ComponentBinding, String), Failure> for ComponentInstaller {
+        // verus-boundary a97baa710654623cfe725ee5e5c613816fad1c3c6749b7211d197df82d4eff9e Fetch and retain one fixed recipe, then supply executable metadata and UTF-8 observations to component_row.
+        fn install_one(&mut self, (binding, oid): &(&ComponentBinding, String)) -> Result<String> {
             let url = format!(
                 "https://raw.githubusercontent.com/{}/{oid}/mise.toml",
                 binding.repository
             );
-            let recipe = recipes.join(format!("{}-{oid}.toml", binding.program));
+            let recipe = self.recipes.join(format!("{}-{oid}.toml", binding.program));
             checked(
                 Command::new("curl")
                     .args([
@@ -3656,26 +3853,26 @@ mod native {
             let (executable, usable) = install_action_program(
                 &binding.program,
                 &fs::read_to_string(recipe)?,
-                platform,
+                self.platform,
                 Some(&binding.repository),
             )?;
-            if !usable {
-                return fail(format!("missing executable {}", binding.program));
-            }
-            let path = executable
-                .to_str()
-                .ok_or("invalid component path".to_owned())?;
-            if !super::permitted_text(super::TextKind::Output, path.as_bytes()) {
-                return fail("invalid component environment path");
-            }
-            published.push_str(&format!("{}={path}\n", binding.environment));
+            super::component_row(
+                usable,
+                &binding.program,
+                &binding.environment,
+                executable.to_str(),
+            )
         }
-        fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(action_env("GITHUB_ENV")?)?
-            .write_all(published.as_bytes())?;
-        Ok(())
+
+        // verus-boundary 0b396dace9f5cc59f5923d52b3d40e153919d0b7a97de112d5330f486ea3eacb Append the complete install_fixed_plan payload to GITHUB_ENV and report the OS result.
+        fn append_rows(&mut self, rows: &str) -> Result<()> {
+            fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(action_env("GITHUB_ENV")?)?
+                .write_all(rows.as_bytes())?;
+            Ok(())
+        }
     }
 
     // verus-boundary 833456d4701a7722bc176d9c76bfe245b6da2b7ba0bbb9e328da362dad38a6b4 Read the request, platform and startup files for install_request and read_registry. Supply Unix paths to mise_paths and set up scratch directories and traps around run_transaction.
