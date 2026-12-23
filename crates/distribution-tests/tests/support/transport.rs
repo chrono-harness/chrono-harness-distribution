@@ -470,6 +470,17 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 process::exit(19);
             }
         }
+        ("grep", ["-Fqx", table, path]) => {
+            assert_eq!(Path::new(path), fixture.join("CI fixed.toml"));
+            assert!(table.starts_with("[tools.\"http:") && table.ends_with("\"]"));
+            if !fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .any(|line| line == *table)
+            {
+                process::exit(1);
+            }
+        }
         ("cat", [path]) => {
             let contents = fs::read(path).unwrap();
             if Path::new(path).ends_with("mise.path")
@@ -661,7 +672,9 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             println!("{}\n{}", source.trim_end().lines().count(), data["tools"]);
         }
         ("mise", ["config", "get", "--file", source, field]) => {
-            if env::var_os("FIXTURE_CONFIG_ERROR").is_some() {
+            if env::var_os("FIXTURE_CONFIG_ERROR").is_some()
+                || env::var("FIXTURE_FAIL_FIELD").as_deref() == Ok(*field)
+            {
                 eprintln!("config read failed");
                 process::exit(13);
             }
@@ -678,6 +691,7 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             };
             let line = recipe
                 .lines()
+                .take_while(|line| !line.ends_with("\"]"))
                 .find_map(|line| line.strip_prefix(key))
                 .unwrap();
             println!("{}", line.split('"').nth(1).unwrap());
@@ -809,7 +823,7 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             assert!(Path::new(temp).join("mise.toml").is_file());
             for tool in tools {
                 assert!(
-                    matches!(tool.split_once('@'), Some(("http:fixture" | "http:profile", version)) if !version.is_empty())
+                    matches!(tool.split_once('@'), Some(("http:fixture" | "http:profile" | "http:a.b" | "http:_chrono_pins_sha256" | "http:_chrono_request_sha256", version)) if !version.is_empty())
                 );
             }
             if env::var_os("CHRONO_FAIL_MISE").is_some() {
