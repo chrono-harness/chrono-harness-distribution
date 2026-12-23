@@ -614,13 +614,44 @@ pub fn cleanup_entry(marker: bool, regular: bool, name: &[u8]) -> (action: Clean
     else { CleanupEntry::Preserve }
 }
 
-/// Only a marker observed as our gate may be unlinked.
-pub fn clear_marker<E,F>(owned: bool, unlink: F) -> (out: Result<(),E>)
+/// A new link establishes ownership. Only an existing link needs inspection.
+pub fn claim_marker<E,F,U>(linked: Result<(),(bool,E)>, inspect: F, foreign: U)
+    -> (out: Result<(),E>)
+    where F: FnOnce() -> Result<bool,E>, U: FnOnce() -> E,
+    requires inspect.requires(()), foreign.requires(()),
+    ensures match linked {
+        Ok(()) => out == Ok::<(),E>(()),
+        Err((false,e)) => out == Err::<(),E>(e),
+        Err((true,_)) => exists|r:Result<bool,E>| #[trigger] inspect.ensures((),r) &&
+            match r {
+                Err(e) => out == Err::<(),E>(e),
+                Ok(true) => out == Ok::<(),E>(()),
+                Ok(false) => out matches Err(e) && foreign.ensures((),e),
+            },
+    },
+{
+    match linked {
+        Ok(()) => Ok(()),
+        Err((false,e)) => Err(e),
+        Err((true,_)) => {
+            let owner = inspect();
+            assert(inspect.ensures((),owner));
+            require(owner?,foreign)
+        }
+    }
+}
+
+/// Only a marker observed as our gate may be unlinked. Preserve observation errors.
+pub fn clear_marker<E,F>(owned: Result<bool,E>, unlink: F) -> (out: Result<(),E>)
     where F: FnOnce() -> Result<(),E>,
     requires unlink.requires(()),
-    ensures if owned { unlink.ensures((),out) } else { out == Ok::<(),E>(()) },
+    ensures match owned {
+        Ok(true) => unlink.ensures((),out),
+        Ok(false) => out == Ok::<(),E>(()),
+        Err(e) => out == Err::<(),E>(e),
+    },
 {
-    if owned { unlink() } else { Ok(()) }
+    if owned? { unlink() } else { Ok(()) }
 }
 
 /// Inventory must finish before any file can be removed.
@@ -762,6 +793,38 @@ pub fn stage_directory<E,F>(directory: bool, keep: u64, age: F) -> (out: Result<
 }
 
 pub enum StageLock<T,E> { Acquired(T), Busy, Failed(E) }
+
+/// A missing gate or a competing writer leaves the host alone. All other errors propagate.
+pub fn maintenance_writer<T,E,M,L>(opened: Result<T,E>, missing: M, lock: L)
+    -> (out: Result<Option<T>,E>)
+    where M: FnOnce(&E) -> bool, L: FnOnce(T) -> StageLock<T,E>,
+    requires forall|e: &E| missing.requires((e,)), forall|file:T| lock.requires((file,)),
+    ensures match opened {
+        Err(e) => exists|absent:bool| #[trigger] missing.ensures((&e,),absent)
+            && out == if absent { Ok::<Option<T>,E>(None) } else { Err(e) },
+        Ok(file) => exists|r:StageLock<T,E>| #[trigger] lock.ensures((file,),r)
+            && out == match r {
+                StageLock::Acquired(held) => Ok::<Option<T>,E>(Some(held)),
+                StageLock::Busy => Ok(None),
+                StageLock::Failed(e) => Err(e),
+            },
+    },
+{
+    match opened {
+        Err(e) => {
+            let absent = missing(&e);
+            assert(missing.ensures((&e,),absent));
+            if absent { Ok(None) } else { Err(e) }
+        }
+        Ok(file) => {
+            let observation = lock(file);
+            assert(lock.ensures((file,),observation));
+            let mut held = None;
+            retain_stage_lease(&mut held,observation)?;
+            Ok(held)
+        }
+    }
+}
 
 /// Continue to the marker check only while holding the acquired file.
 pub fn retain_stage_lease<T,E>(slot: &mut Option<T>, lock: StageLock<T,E>)

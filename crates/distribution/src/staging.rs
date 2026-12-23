@@ -341,6 +341,17 @@ pub(crate) struct Guard {
 struct WriterLock(File);
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 62df54ef7f1b19bd2db106a10ec7c5c6d03b319e9f5e9d335cea4c083967ec78 Project File::try_lock and its OS errors into the observation shared by maintenance_writer and retain_stage_lease.
+fn exclusive(file: File) -> asset_identity::StageLock<File, io::Error> {
+    use asset_identity::StageLock;
+    match file.try_lock() {
+        Ok(()) => StageLock::Acquired(file),
+        Err(fs::TryLockError::WouldBlock) => StageLock::Busy,
+        Err(fs::TryLockError::Error(e)) => StageLock::Failed(e),
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 impl Drop for WriterLock {
     // verus-boundary 9f085f69e37f3ebf75f403294e1ec1e27aaecc95c89505f3ad9a599b06cb8257 Unlock the gate's open file description when the Rust guard is dropped.
     fn drop(&mut self) {
@@ -350,7 +361,7 @@ impl Drop for WriterLock {
 
 #[cfg(not(verus_keep_ghost))]
 impl Guard {
-    // verus-boundary 8f236953364a8e663618ce1ee11ec02b865cad6977afbfb64fa3f64e9942470e Acquire the POSIX writer lock and link its marker. same_install_file and require check a pre-existing marker.
+    // verus-boundary 2e12bc78e8d6698f80b718ee2bbea9a64d9b556f3058ce5a2d11f4bf5665ccc1 Acquire the POSIX writer lock. Supply the link result and inode observations to claim_marker.
     pub(crate) fn acquire(root: &Path) -> NativeResult<Self> {
         let marker = member_path(root, LOCK)?;
         let area = member_path(root, WORK)?;
@@ -366,22 +377,27 @@ impl Guard {
         gate.try_lock()
             .map_err(|e| format!("installation lock {}: {e}", marker.display()))?;
         let gate = WriterLock(gate);
-        match fs::hard_link(&gate_path, &marker) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+        asset_identity::claim_marker(
+            fs::hard_link(&gate_path, &marker).map_err(|e| {
+                (
+                    e.kind() == ErrorKind::AlreadyExists,
+                    format!("installation lock {}: {e}", marker.display()),
+                )
+            }),
+            || {
                 let existing = fs::symlink_metadata(&marker).map_err(|e| e.to_string())?;
-                asset_identity::require(
-                    same_file(&gate.0.metadata().map_err(|e| e.to_string())?, &existing),
-                    || {
-                        format!(
-                            "installation lock {}: existing owner unknown",
-                            marker.display()
-                        )
-                    },
-                )?;
-            }
-            Err(e) => return Err(format!("installation lock {}: {e}", marker.display())),
-        }
+                Ok(same_file(
+                    &gate.0.metadata().map_err(|e| e.to_string())?,
+                    &existing,
+                ))
+            },
+            || {
+                format!(
+                    "installation lock {}: existing owner unknown",
+                    marker.display()
+                )
+            },
+        )?;
         Ok(Self { area, gate, marker })
     }
 
@@ -404,13 +420,12 @@ impl Guard {
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Guard {
-    // verus-boundary 6128db901005aeee15ae3f8f13b703843222be5db5647eb9e87897e0bb7d29c6 Read gate and marker identities on RAII release. clear_marker permits unlink only for this gate.
+    // verus-boundary 30daa008d62b80f69ffbcf134da7a5c62e3ad94cdac4bf137cd0b88e51882b3c Read gate and marker identities on RAII release. clear_marker permits unlink only for this gate.
     fn drop(&mut self) {
         let owned = self.gate.0.metadata().and_then(|gate| {
             fs::symlink_metadata(&self.marker).map(|marker| same_file(&gate, &marker))
         });
-        let _ =
-            asset_identity::clear_marker(owned.unwrap_or(false), || fs::remove_file(&self.marker));
+        let _ = asset_identity::clear_marker(owned, || fs::remove_file(&self.marker));
     }
 }
 
@@ -507,7 +522,7 @@ struct StageDiscard<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for StageDiscard<'_> {
-    // verus-boundary 68f47c6d27f4b41ed569a74276976f4c11a52f743a555f20f65ec5f62aae7fb2 Supply native metadata, lock and marker observations to stage_directory, retain_stage_lease and stage_owner. Bind cleanup_entry and record_entry to directory enumeration before removal.
+    // verus-boundary b7d64bb48cfb6d58f1a7458d07855d9fe486690dedc71bccdda34991500b8e50 Supply native metadata, lock and marker observations to stage_directory, retain_stage_lease and stage_owner. Bind cleanup_entry and record_entry to directory enumeration before removal.
     fn apply(&mut self, step: asset_identity::DiscardStep) -> io::Result<bool> {
         use asset_identity::DiscardStep;
         match step {
@@ -518,14 +533,8 @@ impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for Sta
                 });
             }
             DiscardStep::Lease => {
-                use asset_identity::StageLock;
                 let lease = File::open(self.path)?;
-                let lock = match lease.try_lock() {
-                    Ok(()) => StageLock::Acquired(lease),
-                    Err(fs::TryLockError::WouldBlock) => StageLock::Busy,
-                    Err(fs::TryLockError::Error(e)) => StageLock::Failed(e),
-                };
-                return asset_identity::retain_stage_lease(&mut self.lease, lock);
+                return asset_identity::retain_stage_lease(&mut self.lease, exclusive(lease));
             }
             DiscardStep::Owner => {
                 return asset_identity::stage_owner(
@@ -575,7 +584,7 @@ fn discard(path: &Path, gate: &Path, keep: Duration) -> io::Result<bool> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 67afab0ede04d443cf0d481ca2f4623bee79612b5734626c37cbecb180684900 Observe a missing or busy gate, directory entries and inode identity for maintain_gate, count_stage and clear_marker.
+// verus-boundary e8deeceb6ca8ba474a2053e84248ebc83583ed6a1e51aaa12262d02a684f6916 Supply the open file to maintenance_writer, entries to count_stage and inode observations to stage_owner and clear_marker.
 pub(crate) fn maintain(root: &Path, seconds: u64) -> NativeResult<usize> {
     asset_identity::maintain_gate(
         seconds,
@@ -583,16 +592,13 @@ pub(crate) fn maintain(root: &Path, seconds: u64) -> NativeResult<usize> {
         || {
             let area = member_path(root, WORK)?;
             let gate = member_path(&area, "gate")?;
-            let file = match File::open(&gate) {
-                Ok(file) => file,
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e.to_string()),
-            };
-            match file.try_lock() {
-                Ok(()) => Ok(Some((area, gate, WriterLock(file)))),
-                Err(fs::TryLockError::WouldBlock) => Ok(None),
-                Err(fs::TryLockError::Error(e)) => Err(e.to_string()),
-            }
+            asset_identity::maintenance_writer(
+                File::open(&gate),
+                |e| e.kind() == ErrorKind::NotFound,
+                exclusive,
+            )
+            .map(|writer| writer.map(|file| (area, gate, WriterLock(file))))
+            .map_err(|e| e.to_string())
         },
         |(area, gate, file)| {
             let removed =
@@ -611,15 +617,13 @@ pub(crate) fn maintain(root: &Path, seconds: u64) -> NativeResult<usize> {
                         )
                     })?;
             let marker = member_path(root, LOCK)?;
-            match fs::symlink_metadata(&marker) {
-                Ok(meta) => {
-                    let owned = same_file(&file.0.metadata().map_err(|e| e.to_string())?, &meta);
-                    asset_identity::clear_marker(owned, || fs::remove_file(marker))
-                        .map_err(|e| e.to_string())?
-                }
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e.to_string()),
-            }
+            let owned = asset_identity::stage_owner(
+                fs::symlink_metadata(&marker),
+                |e| e.kind() == ErrorKind::NotFound,
+                |meta| Ok(same_file(&file.0.metadata()?, &meta)),
+            );
+            asset_identity::clear_marker(owned, || fs::remove_file(marker))
+                .map_err(|e| e.to_string())?;
             Ok(removed)
         },
     )

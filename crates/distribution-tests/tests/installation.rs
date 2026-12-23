@@ -1212,8 +1212,27 @@ fn installer_maintains_only_its_expired_released_stages() {
     assert!(recovery.is_dir() && unknown.is_dir() && changed.is_dir());
     let active = fs::File::open(&gate).unwrap();
     active.lock().unwrap();
+    let waiting = stage("stage-EEEEEEEEEEEEEEEE", ".prepared");
+    fs::hard_link(&gate, &marker).unwrap();
     assert!(install(host).unwrap_err().contains("installation lock"));
     assert_eq!(maintain("1").unwrap()["removed"], 0);
+    assert_eq!(fs::read(waiting.join("payload-0")).unwrap(), copy);
+    assert!(marker.exists());
+    drop(active);
+    assert_eq!(maintain("1").unwrap()["removed"], 1);
+    assert!(!waiting.exists() && !marker.exists());
+
+    fs::write(&marker, b"another owner").unwrap();
+    assert!(
+        install(host)
+            .unwrap_err()
+            .contains("existing owner unknown")
+    );
+    assert_eq!(maintain("1").unwrap()["removed"], 0);
+    assert_eq!(fs::read(&marker).unwrap(), b"another owner");
+    fs::remove_file(&gate).unwrap();
+    assert_eq!(maintain("1").unwrap()["removed"], 0);
+    assert_eq!(fs::read(&marker).unwrap(), b"another owner");
 }
 
 #[test]
