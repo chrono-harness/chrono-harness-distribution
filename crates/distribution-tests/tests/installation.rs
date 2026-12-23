@@ -1100,7 +1100,10 @@ fn https_shell_uses_bound_transport_and_cleans_failed_downloads() {
         error.contains("not a regular input file: ") && error.contains("/release.json"),
         "{error}"
     );
-    assert_eq!(fs::read_to_string(&leases).unwrap(), "release.json\n");
+    assert_eq!(
+        fs::read_to_string(&leases).unwrap(),
+        "release.json true true\n"
+    );
     assert!(!f.binary("alpha").exists());
     assert_eq!(fs::read_dir(&downloads).unwrap().count(), 0);
     let result = launch(false, false);
@@ -1117,7 +1120,7 @@ fn https_shell_uses_bound_transport_and_cleans_failed_downloads() {
     assert_eq!(
         fs::read_to_string(leases).unwrap(),
         format!(
-            "release.json\nrelease.json\nalpha-{platform}\nbeta-{platform}\nchrono-distribution-{platform}\n"
+            "release.json true true\nrelease.json true true\nalpha-{platform} true true\nbeta-{platform} true true\nchrono-distribution-{platform} true true\n"
         )
     );
 }

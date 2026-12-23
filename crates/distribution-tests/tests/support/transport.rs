@@ -179,22 +179,32 @@ fn main() {
         use std::os::unix::fs::MetadataExt;
         let expected = fs::metadata(stage).unwrap();
         // The parent holds a reader too. Observe this child's descriptors before opening the stage.
+        // stat("/dev/fd/N") may describe a device node. Ask the kernel about N itself.
         let inherited = fs::read_dir("/dev/fd").unwrap().any(|entry| {
-            fs::metadata(entry.unwrap().path()).is_ok_and(|fd| {
-                fd.is_dir() && (fd.dev(), fd.ino()) == (expected.dev(), expected.ino())
-            })
+            let name = entry.unwrap().file_name();
+            let Ok(fd) = name.to_string_lossy().parse::<libc::c_int>() else {
+                return false;
+            };
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: fstat writes to a valid buffer and initializes it on success.
+            let identity = unsafe {
+                if libc::fstat(fd, stat.as_mut_ptr()) != 0 {
+                    return false;
+                }
+                stat.assume_init()
+            };
+            (identity.st_dev as u64, identity.st_ino as u64) == (expected.dev(), expected.ino())
         });
-        assert!(inherited, "no inherited stage lease for {member}");
-        assert!(matches!(
+        let busy = matches!(
             fs::File::open(stage).unwrap().try_lock(),
             Err(fs::TryLockError::WouldBlock)
-        ));
+        );
         let mut log = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(log)
             .unwrap();
-        writeln!(log, "{member}").unwrap();
+        writeln!(log, "{member} {inherited} {busy}").unwrap();
         if env::var_os("CHRONO_FIXTURE_DIRECTORY").is_some() && member == "release.json" {
             fs::create_dir(output).unwrap();
             return;
