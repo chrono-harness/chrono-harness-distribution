@@ -232,6 +232,46 @@ pub fn exact_pin(version:Option<&str>, expected:&str) -> (ok:bool)
     ensures ok == (version matches Some(v) && v@ == expected@),
 { match version {Some(v) => v == expected, None => false} }
 
+/// A version is meaningful only when the client selected one configuration.
+pub fn selected_pin<T>(records:&[T]) -> (out:Result<&T,&'static str>)
+    ensures out == if records.len() == 1 { Ok(&records[0]) }
+        else { Err("expected one selected mise version") },
+{
+    if records.len() == 1 { Ok(&records[0]) } else { Err("expected one selected mise version") }
+}
+
+/// Do not look up another version's configuration. For a matching version,
+/// preserve any error while resolving the selected source.
+pub fn matches_pin<E,F>(version:Option<&str>, expected:&str, source:F) -> (out:Result<bool,E>)
+    where F:FnOnce()->Result<bool,E>,
+    requires source.requires(()),
+    ensures if version matches Some(v) && v@ == expected@ { source.ensures((),out) }
+        else { out == Ok::<bool,E>(false) },
+{
+    if exact_pin(version,expected) { source() } else { Ok(false) }
+}
+
+/// A mode is usable only for the regular file whose contents were checked.
+pub fn reusable_file<E,V,M>(regular:bool, verify:V, mode:M) -> (out:Result<bool,E>)
+    where V:FnOnce()->bool, M:FnOnce()->Result<u32,E>,
+    requires regular ==> verify.requires(()), mode.requires(()),
+    ensures if !regular { out == Ok::<bool,E>(false) }
+        else { exists|valid:bool| #[trigger] verify.ensures((),valid) && if valid {
+            exists|r:Result<u32,E>| #[trigger] mode.ensures((),r) && match r {
+                Err(error) => out == Err::<bool,E>(error),
+                Ok(bits) => out == Ok::<bool,E>(bits & 0o111 != 0),
+            }
+        } else { out == Ok::<bool,E>(false) } },
+{
+    if !regular { return Ok(false); }
+    let valid = verify();
+    assert(verify.ensures((),valid));
+    if !valid { return Ok(false); }
+    let observed = mode();
+    assert(mode.ensures((),observed));
+    Ok(reuse_payload(Some(observed?)))
+}
+
 pub fn overlap(inside:bool, contains:bool) -> (conflict:bool)
     ensures conflict == (inside || contains),
 { inside || contains }

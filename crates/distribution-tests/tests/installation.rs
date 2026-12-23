@@ -243,6 +243,16 @@ fn adoption_selects_exact_destinations_and_preserves_the_prior_lock_on_first_err
         assert_eq!(fs::read(&lock).unwrap(), original);
         assert_eq!(fs::read(&launcher).unwrap(), original_launcher);
     }
+    // Only the launcher differs. Comparing the first entry alone would accept it.
+    fs::write(&launcher, b"local settings").unwrap();
+    assert_eq!(
+        select(&["beta"], false).unwrap_err(),
+        "existing adoption differs: .chrono-harness/install.sh; use --replace for an explicit update"
+    );
+    assert_eq!(fs::read(&launcher).unwrap(), b"local settings");
+    assert_eq!(fs::read(&lock).unwrap(), original);
+    select(&["beta"], true).unwrap();
+    assert_eq!(fs::read(&launcher).unwrap(), original_launcher);
 }
 
 #[test]
@@ -321,8 +331,24 @@ fn install_update_repair_and_idempotence_preserve_unselected_tools() {
         fs::read(&alpha).unwrap(),
         include_bytes!("fixtures/alpha-v1.sh")
     );
+    let good = fs::read(&alpha).unwrap();
+    let mut damaged = good.clone();
+    damaged[0] ^= 1;
+    fs::write(&alpha, damaged).unwrap();
+    assert_eq!(fs::metadata(&alpha).unwrap().mode() & 0o777, 0o755);
+    let repaired = install(f.host.path()).unwrap();
+    assert_eq!(fs::read(&alpha).unwrap(), good);
+    let entry = repaired["installed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "alpha")
+        .unwrap();
+    assert_eq!(entry["sha256"], hex::encode(Sha256::digest(&good)));
+    assert_eq!(entry["size"], good.len() as u64);
     fs::write(&alpha, "corrupt").unwrap();
     install(f.host.path()).unwrap();
+    assert_eq!(fs::read(&alpha).unwrap(), good);
     f.changed_release();
     install(f.host.path()).unwrap();
     assert_eq!(
@@ -330,6 +356,139 @@ fn install_update_repair_and_idempotence_preserve_unselected_tools() {
         b"beta-v2\n"
     );
     assert_eq!(fs::read(f.binary("node")).unwrap(), b"host SDK");
+}
+
+#[test]
+fn http_install_checks_selection_and_ownership_before_trusting_cached_bytes() {
+    let host = tempdir().unwrap();
+    let root = host.path().canonicalize().unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+        root.join("mise"),
+    )
+    .unwrap();
+    let digest = hex::encode(Sha256::digest(b"release"));
+    let mut pin = String::from("[tools.\"http:sample\"]\nversion=\"2.0\"\n");
+    for (key, suffix) in [
+        ("macos-arm64", "macos-aarch64"),
+        ("macos-x64", "macos-x86_64"),
+        ("linux-arm64", "linux-aarch64"),
+        ("linux-x64", "linux-x86_64"),
+    ] {
+        pin.push_str(&format!("[tools.\"http:sample\".platforms.{key}]\nurl=\"https://github.com/example/package/releases/download/v2.0/sample-{suffix}\"\nchecksum=\"sha256:{digest}\"\n"));
+    }
+    let config = root.join("pin.toml");
+    fs::write(&config, &pin).unwrap();
+    let directory = root.join("installs/http-sample/2.0");
+    let executable = directory.join("sample");
+    let record = json!({"source":{"path":config},"version":"2.0","install_path":directory});
+    let selection = root.join("selection");
+    let calls = root.join("calls");
+    let expected = [
+        json!(["mise", ["ls", "--current", "--json", "http:sample"]]),
+        json!(["mise", ["install", "http:sample"]]),
+        json!(["mise", ["which", "sample"]]),
+    ];
+    let check = |data: &str, count: usize, error: Option<&str>| {
+        fs::write(&calls, "").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .env_clear()
+            .env("PATH", &root)
+            .env("CHRONO_MISE_FIXTURE", &root)
+            .env("MISE_DATA_DIR", data)
+            .arg("install-http")
+            .arg("--host-root")
+            .arg(&root)
+            .args([
+                "--pin",
+                "pin.toml",
+                "--program",
+                "sample",
+                "--repository",
+                "example/package",
+                "--reserved",
+                "reserved",
+            ])
+            .output()
+            .unwrap();
+        let observed: Vec<Value> = fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(observed, &expected[..count], "{result:?}");
+        if let Some(reason) = error {
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert!(result.stdout.is_empty());
+            assert_eq!(
+                result.stderr,
+                format!("E_DISTRIBUTION: {reason}\n").as_bytes()
+            );
+        } else {
+            assert_eq!(result.status.code(), Some(0), "{result:?}");
+            assert!(result.stderr.is_empty());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+                json!({"installed":true,"path":executable,"program":"sample","version":"2.0","size":7,"sha256":digest})
+            );
+        }
+    };
+    fs::create_dir(root.join("reserved")).unwrap();
+    symlink("reserved", root.join("alias")).unwrap();
+    symlink("unused", root.join("broken")).unwrap();
+    check("alias/not-yet-created", 0, Some("mise root is reserved"));
+    check("broken/subdir", 0, Some("unresolvable symbolic link"));
+    for bad in [json!([]), json!([record, record])] {
+        save(&selection, &bad);
+        check("unused/data", 1, Some("expected one selected mise version"));
+    }
+    let mut wrong = record.clone();
+    wrong["install_path"] = json!("installs/http-sample/2.0");
+    save(&selection, &json!([wrong]));
+    check(
+        "unused/data",
+        1,
+        Some("expected absolute mise install path"),
+    );
+    wrong["install_path"] = json!(root.join("reserved/http-sample/2.0"));
+    save(&selection, &json!([wrong]));
+    check(
+        "unused/data",
+        1,
+        Some("unexpected asset source or installation directory"),
+    );
+    wrong = record.clone();
+    wrong["version"] = json!("1.0");
+    wrong["source"]["path"] = json!(root.join("absent.toml"));
+    save(&selection, &json!([wrong]));
+    check("unused/data", 1, Some("mise selected another pin"));
+    let other = root.join("other.toml");
+    fs::write(&other, &pin).unwrap();
+    wrong = record.clone();
+    wrong["source"]["path"] = json!(other);
+    save(&selection, &json!([wrong]));
+    check("unused/data", 1, Some("mise selected another pin"));
+    save(&selection, &json!([record]));
+    fs::write(&config, pin.replace("example/package", "other/package")).unwrap();
+    check(
+        "unused/data",
+        1,
+        Some("unexpected asset source or installation directory"),
+    );
+    assert!(!executable.exists());
+    fs::write(&config, pin).unwrap();
+    check("unused/data", 3, None);
+    let original = fs::metadata(&executable).unwrap().ino();
+    check("unused/data", 3, None);
+    assert_eq!(fs::metadata(&executable).unwrap().ino(), original);
+    fs::write(&executable, b"releasX").unwrap();
+    check(
+        "unused/data",
+        3,
+        Some("installed asset changed or its digest differs from the release pin"),
+    );
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o644)).unwrap();
+    check("unused/data", 3, Some("expected a regular executable"));
 }
 
 #[test]

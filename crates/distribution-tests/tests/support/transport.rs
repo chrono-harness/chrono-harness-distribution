@@ -641,6 +641,31 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 println!("{}", fs::read_to_string(headers).unwrap());
             }
         }
+        ("mise", ["ls", "--current", "--json", "http:sample"]) => {
+            assert_eq!(env::current_dir().unwrap(), fixture);
+            io::stdout()
+                .write_all(&fs::read(fixture.join("selection")).unwrap())
+                .unwrap();
+        }
+        ("mise", ["install", "http:sample"]) => {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(env::current_dir().unwrap(), fixture);
+            let directory = fixture.join("installs/http-sample/2.0");
+            fs::create_dir_all(&directory).unwrap();
+            let target = directory.join("sample");
+            // A cache hit leaves the existing bytes and permissions untouched.
+            if !target.exists() {
+                fs::write(&target, b"release").unwrap();
+                fs::set_permissions(target, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        ("mise", ["which", "sample"]) => {
+            assert_eq!(env::current_dir().unwrap(), fixture);
+            println!(
+                "{}",
+                fixture.join("installs/http-sample/2.0/sample").display()
+            );
+        }
         ("mise", ["-C", temp, "install", tools @ ..]) => {
             assert!(Path::new(temp).join("mise.toml").is_file());
             for tool in tools {
