@@ -389,9 +389,9 @@ fn http_install_checks_selection_and_ownership_before_trusting_cached_bytes() {
         json!(["mise", ["install", "http:sample"]]),
         json!(["mise", ["which", "sample"]]),
     ];
-    let check = |data: &str, count: usize, error: Option<&str>| {
+    let invoke = |data: &str, extra: &[&str]| {
         fs::write(&calls, "").unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+        Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
             .env_clear()
             .env("PATH", &root)
             .env("CHRONO_MISE_FIXTURE", &root)
@@ -409,8 +409,12 @@ fn http_install_checks_selection_and_ownership_before_trusting_cached_bytes() {
                 "--reserved",
                 "reserved",
             ])
+            .args(extra)
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let check = |data: &str, count: usize, error: Option<&str>| {
+        let result = invoke(data, &[]);
         let observed: Vec<Value> = fs::read_to_string(&calls)
             .unwrap()
             .lines()
@@ -478,9 +482,35 @@ fn http_install_checks_selection_and_ownership_before_trusting_cached_bytes() {
     assert!(!executable.exists());
     fs::write(&config, pin).unwrap();
     check("unused/data", 3, None);
+    let duplicate = invoke("unused/data", &["--pin", "pin.toml"]);
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(duplicate.stdout.is_empty());
+    assert_eq!(
+        duplicate.stderr,
+        b"E_DISTRIBUTION: unknown/duplicate option: --pin\n"
+    );
+    assert!(fs::read(&calls).unwrap().is_empty());
     let original = fs::metadata(&executable).unwrap().ino();
     check("unused/data", 3, None);
     assert_eq!(fs::metadata(&executable).unwrap().ino(), original);
+    let escaped = Some("selected executable escaped its component directory");
+    // Keep the bytes and permissions correct while changing just the selected name.
+    let outside = root.join("outside");
+    fs::copy(&executable, &outside).unwrap();
+    check("unused/data", 3, escaped);
+    fs::remove_file(outside).unwrap();
+    // The executable still has the expected canonical name. Only the original
+    // destination now resolves elsewhere, after the installer's intervention.
+    let alias = root.join("install-link");
+    symlink("installs", &alias).unwrap();
+    fs::create_dir_all(root.join("moved/http-sample/2.0")).unwrap();
+    let mut redirected = record.clone();
+    redirected["install_path"] = json!(alias.join("http-sample/2.0"));
+    save(&selection, &json!([redirected]));
+    check("unused/data", 3, escaped);
+    assert_eq!(fs::read_link(&alias).unwrap(), Path::new("moved"));
+    fs::remove_file(alias).unwrap();
+    save(&selection, &json!([record]));
     fs::write(&executable, b"releasX").unwrap();
     check(
         "unused/data",
@@ -489,6 +519,49 @@ fn http_install_checks_selection_and_ownership_before_trusting_cached_bytes() {
     );
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o644)).unwrap();
     check("unused/data", 3, Some("expected a regular executable"));
+}
+
+#[test]
+fn installed_bytes_require_the_same_open_file_after_the_read() {
+    use chrono_distribution::asset_identity::checked_install;
+    use std::io::Read;
+    let host = tempdir().unwrap();
+    let path = host.path().join("sample");
+    let replacement = host.path().join("replacement");
+    fs::write(&path, b"release").unwrap();
+    fs::copy(&path, &replacement).unwrap();
+    let mut file = fs::File::open(&path).unwrap();
+    let info = file.metadata().unwrap();
+    let opened = (info.dev(), info.ino());
+    let digest = hex::encode(Sha256::digest(b"release"));
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    let read = || Ok((hex::encode(Sha256::digest(&bytes)), bytes.len() as u64));
+    let lookup = || {
+        let now = fs::symlink_metadata(&path).unwrap();
+        Ok((now.dev(), now.ino()))
+    };
+    assert_eq!(
+        checked_install(opened, &digest, read(), lookup),
+        Ok((digest.clone(), 7))
+    );
+    fs::rename(replacement, &path).unwrap();
+    assert_eq!(bytes, fs::read(&path).unwrap());
+    assert_ne!(opened, lookup().unwrap());
+    assert_eq!(
+        checked_install(opened, &digest, read(), lookup),
+        Err("installed asset changed or its digest differs from the release pin".into())
+    );
+    assert_eq!(
+        checked_install(opened, &digest, Err("read failed".into()), || panic!(
+            "lookup after failed read"
+        )),
+        Err("read failed".into())
+    );
+    assert_eq!(
+        checked_install(opened, &digest, read(), || Err("lookup failed".into())),
+        Err("lookup failed".into())
+    );
 }
 
 #[test]
@@ -1272,6 +1345,93 @@ fn release_handoff_distinguishes_bootstrap_from_publication_errors() {
         fs::read(stage.path().join("release.json")).unwrap(),
         fs::read(&f.manifest).unwrap()
     );
+
+    // A failed report belongs to the step that succeeded. The adopted files
+    // remain visible, but the next installation must never run.
+    let stage = tempdir().unwrap();
+    args[1] = stage.path().display().to_string();
+    args.pop();
+    let mut reports = Vec::new();
+    let result = chrono_distribution::launch_release(&args, |report| {
+        reports.push(report);
+        Err("report failed".into())
+    });
+    assert_eq!(
+        result,
+        Err((1, Some("E_DISTRIBUTION: report failed".into())))
+    );
+    assert_eq!(
+        reports,
+        [
+            json!({"version":"v0.1.0-beta.1","lock":".chrono-harness/distribution.json","bootstrap":".chrono-harness/install.sh"})
+        ]
+    );
+    assert!(
+        f.host
+            .path()
+            .join(".chrono-harness/distribution.json")
+            .is_file()
+    );
+    assert!(f.host.path().join(".chrono-harness/install.sh").is_file());
+    assert!(!f.binary("alpha").exists());
+    assert!(!f.binary("beta").exists());
+}
+
+#[test]
+fn native_release_rejects_failed_or_corrupt_manifest_before_adoption() {
+    let f = Fixture::new();
+    let (digest, size) = file_identity(&f.manifest).unwrap();
+    let request = |expected_size: u64, failed: bool| {
+        let stage = tempdir().unwrap();
+        let manifest = stage.path().join("release.json");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+        command
+            .env_clear()
+            .env("CHRONO_FIXTURE_RELEASE", f.release.path())
+            .env("CHRONO_FIXTURE_MANIFEST", &manifest)
+            .arg("launch-release-v1")
+            .arg(f.host.path())
+            .arg(stage.path())
+            .args([
+                "https",
+                "https://release.example.invalid/v1/",
+                env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+                &digest,
+                &expected_size.to_string(),
+                "false",
+                "alpha",
+            ]);
+        if failed {
+            command.env("CHRONO_FIXTURE_CURL_FAILURE", "37");
+        }
+        let result = command.output().unwrap();
+        assert!(result.stdout.is_empty(), "{result:?}");
+        if failed {
+            assert_eq!(result.status.code(), Some(37), "{result:?}");
+            assert!(result.stderr.is_empty());
+            assert!(fs::read(manifest).unwrap().is_empty());
+        } else {
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            assert_eq!(
+                result.stderr,
+                format!(
+                    "E_DISTRIBUTION_BOOTSTRAP: integrity mismatch: {}\n",
+                    manifest.display()
+                )
+                .as_bytes()
+            );
+            assert_eq!(fs::read(manifest).unwrap(), fs::read(&f.manifest).unwrap());
+        }
+        assert_eq!(fs::read_dir(f.host.path()).unwrap().count(), 0);
+    };
+    request(size, true);
+    request(size + 1, false);
+    // Keep the JSON valid and exactly the original length. Only its digest changes.
+    let mut bytes = fs::read(&f.manifest).unwrap();
+    let index = bytes.iter().position(|&b| b == b' ').unwrap();
+    bytes[index] = b'\t';
+    fs::write(&f.manifest, bytes).unwrap();
+    request(size, false);
 }
 
 #[test]

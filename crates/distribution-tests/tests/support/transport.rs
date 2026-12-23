@@ -166,6 +166,11 @@ fn main() {
         .strip_prefix("https://release.example.invalid/v1/")
         .unwrap();
     assert!(!member.contains('/'));
+    if let Some(path) = env::var_os("CHRONO_FIXTURE_MANIFEST") {
+        assert_eq!(member, "release.json");
+        assert_eq!(args.len(), 17);
+        assert_eq!(Path::new(&args[14]), Path::new(&path));
+    }
     if let Ok(code) = env::var("CHRONO_FIXTURE_CURL_FAILURE") {
         process::exit(code.parse().unwrap());
     }
@@ -661,10 +666,19 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
         }
         ("mise", ["which", "sample"]) => {
             assert_eq!(env::current_dir().unwrap(), fixture);
-            println!(
-                "{}",
-                fixture.join("installs/http-sample/2.0/sample").display()
-            );
+            let link = fixture.join("install-link");
+            if link.is_symlink() {
+                assert_eq!(fs::read_link(&link).unwrap(), Path::new("installs"));
+                fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink("moved", &link).unwrap();
+            }
+            let outside = fixture.join("outside");
+            let selected = if outside.exists() {
+                outside
+            } else {
+                fixture.join("installs/http-sample/2.0/sample")
+            };
+            println!("{}", selected.display());
         }
         ("mise", ["-C", temp, "install", tools @ ..]) => {
             assert!(Path::new(temp).join("mise.toml").is_file());

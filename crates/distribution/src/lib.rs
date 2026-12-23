@@ -1258,7 +1258,7 @@ mod native {
     }
 
     /// Arguments come from the checksum-bound release launcher after it has acquired this program.
-    // verus-boundary b4a3bf91be150a294a942dc50691df253d227bc78a6fa0fa7d98c8a479b83111 Decode native paths and numeric arguments, open the manifest exclusively and execute native_release_steps via run_transaction.
+    // verus-boundary de2ee8e50903bc5f78f79ceb35d9b1af2ebe1802edc35f2ab89ede20aebe7dbd Decode native paths and numeric arguments, open the manifest exclusively and execute native_release_steps via run_transaction.
     pub fn launch_release(
         args: &[String],
         report: impl FnMut(Value) -> Result<()>,
@@ -1329,7 +1329,7 @@ mod native {
         impl<F: FnMut(Value) -> Result<()>> asset_identity::Transaction<LaunchStep, Failure>
             for Launch<'_, F>
         {
-            // verus-boundary 6ec5fad960c7c6e6a6a41df53f59de200dc373d8bff09dcc7d29e5a923844a4f Perform the requested filesystem, curl or reporting operation in native_release_steps. matches_observed_asset checks the manifest.
+            // verus-boundary 6fe4502b148080ea530d445ce5178b25cd22954a71aeab97c41265bb72e93de5 Supply curl exit and signal to process_code and result_status, metadata and bytes to matches_length and matches_observed_asset, and each publication to the report callback.
             fn apply(&mut self, step: LaunchStep) -> std::result::Result<bool, Failure> {
                 let mismatch =
                     || bootstrap(format!("integrity mismatch: {}", self.manifest.display()));
@@ -1363,15 +1363,10 @@ mod native {
                                 .arg(format!("{}/release.json", base_url.trim_end_matches('/')))
                                 .status()
                                 .map_err(|e| bootstrap(e.to_string()))?;
-                            if !status.success() {
-                                return Err((
-                                    status
-                                        .code()
-                                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(1))
-                                        as u8,
-                                    None,
-                                ));
-                            }
+                            let code =
+                                crate::mise_install::process_code(status.code(), status.signal());
+                            crate::mise_install::result_status(false, code)
+                                .map_err(|error| (error.status, error.message))?;
                         }
                     },
                     LaunchStep::Regular => {
@@ -1383,13 +1378,13 @@ mod native {
                         }
                     }
                     LaunchStep::Size => {
-                        if fs::metadata(&self.manifest)
+                        let observed = fs::metadata(&self.manifest)
                             .map_err(|e| bootstrap(e.to_string()))?
-                            .len()
-                            != self.length
-                        {
-                            return Err(mismatch());
-                        }
+                            .len();
+                        asset_identity::require(
+                            asset_identity::matches_length(self.length, observed),
+                            mismatch,
+                        )?;
                     }
                     LaunchStep::Digest => {
                         let (digest, length) = file_identity(&self.manifest).map_err(bootstrap)?;
@@ -1550,7 +1545,7 @@ mod native {
 
     /// mise owns downloading, locking and placement. Its selected source and the bytes present
     /// after installation are independently checked on every call, including warm reuse.
-    // verus-boundary 491a223f406bf3725183bc2e79ce0d68b8f8b06a1a2c210cd185f0475e28ed28 Read TOML, invoke mise and inspect canonical paths and file descriptors for selected_pin, matches_pin, managed_member, reuse_payload and installed_identity.
+    // verus-boundary 6df7698ed939c71b4a51765787486ce6bcc030e6e8f1748e4d34e83755630d46 Read TOML, invoke mise and inspect canonical paths and file descriptors for selected_pin, matches_pin, managed_member, installed_location, reuse_payload and checked_install.
     fn install_http(
         host: &Path,
         pin: &Path,
@@ -1677,13 +1672,11 @@ mod native {
         mise(&["install", &tool])?;
         let selected = PathBuf::from(mise(&["which", program])?);
         let real = fs::canonicalize(&selected).map_err(|e| e.to_string())?;
-        if !asset_identity::managed_member(
-            real == directory.join(program)
-                && fs::canonicalize(destination).map_err(|e| e.to_string())? == directory,
-            collision,
-            url,
-            &expected_url,
-        ) {
+        if !asset_identity::installed_location(real == directory.join(program), || {
+            fs::canonicalize(destination)
+                .map(|path| path == directory)
+                .map_err(|e| e.to_string())
+        })? {
             return Err("selected executable escaped its component directory".into());
         }
         let mut file = fs::OpenOptions::new()
@@ -1699,19 +1692,15 @@ mod native {
             return Err("expected a regular executable".into());
         }
         let mut hasher = digest_io::IoWrapper(Sha256::new());
-        let size = io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-        let observed = hex::encode(hasher.0.finalize());
-        let final_info = fs::symlink_metadata(&selected).map_err(|e| e.to_string())?;
-        if !asset_identity::installed_identity(
-            (info.dev(), info.ino()),
-            (final_info.dev(), final_info.ino()),
-            digest,
-            &observed,
-        ) {
-            return Err(
-                "installed asset changed or its digest differs from the release pin".into(),
-            );
-        }
+        let measured = io::copy(&mut file, &mut hasher)
+            .map(|size| (hex::encode(hasher.0.finalize()), size))
+            .map_err(|e| e.to_string());
+        let (observed, size) =
+            asset_identity::checked_install((info.dev(), info.ino()), digest, measured, || {
+                fs::symlink_metadata(&selected)
+                    .map(|now| (now.dev(), now.ino()))
+                    .map_err(|e| e.to_string())
+            })?;
         Ok(
             value!({"installed":true,"program":program,"version":version,"path":real,"size":size,"sha256":observed}),
         )
