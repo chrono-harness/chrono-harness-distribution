@@ -314,6 +314,25 @@ fn manifest_checks_reject_the_first_invalid_field() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn cleanup_probes_only_nonmarkers_and_stops_at_the_first_failed_removal() {
+    let marker = policy::entry_regular(true, || -> Result<bool, u8> { panic!("probed marker") });
+    assert_eq!(marker, Ok(false));
+    assert_eq!(policy::entry_regular(false, || Err(8)), Err(8));
+    assert_eq!(policy::entry_regular(false, || Ok::<_, u8>(true)), Ok(true));
+
+    let removed = std::cell::RefCell::new(Vec::new());
+    let result = policy::remove_files(&[5, 3, 1], |file| {
+        removed.borrow_mut().push(*file);
+        if *file == 3 { Err(11) } else { Ok(()) }
+    });
+    assert_eq!(result, Err(11));
+    assert_eq!(removed.into_inner(), [5, 3]);
+    let empty = policy::remove_files(&[], |_: &u8| -> Result<(), u8> { panic!("empty") });
+    assert_eq!(empty, Ok(true));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn maintenance_respects_the_gate_and_only_counts_removals() {
     use policy::{CleanupEntry, count_stage, maintain_gate, record_entry, unlink_if};
     assert_eq!(
@@ -1255,6 +1274,46 @@ fn object_and_asset_hashes_are_exact_lowercase_hex() {
     proof { assert(!policy::hex_digit(uppercase[0])); assert(!policy::hex_digit(outside_hex[0])); }
     expect(!policy::valid_asset_identity(&uppercase, 1));
     expect(!policy::valid_asset_identity(&outside_hex, 1));
+}
+
+struct Listing {
+    rows: Vec<Result<(u8,policy::CleanupEntry),u8>>,
+}
+
+impl policy::StageEntries<u8,u8> for Listing {
+    closed spec fn pending(&self) -> Seq<Result<(u8,policy::CleanupEntry),u8>> { self.rows@ }
+
+    fn next(&mut self) -> (out: Option<Result<(u8,policy::CleanupEntry),u8>>) {
+        if self.rows.is_empty() { return None; }
+        let item = self.rows.remove(0);
+        proof { assert(self.rows@ =~= old(self).rows@.drop_first()); }
+        Some(item)
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn cleanup_inventory_preserves_order_and_does_not_read_past_a_stop() {
+    use policy::CleanupEntry::{Marker, Preserve, Remove};
+    let mut listing = Listing { rows: Vec::new() };
+    listing.rows.push(Ok((4,Remove)));
+    listing.rows.push(Ok((7,Marker)));
+    listing.rows.push(Ok((3,Remove)));
+    let mut files = Vec::new();
+    proof { reveal_with_fuel(policy::inventory_result, 5); }
+    let accepted = policy::inventory(&mut listing, &mut files);
+    expect(matches!(accepted, Ok(true)));
+    expect(files.len() == 2 && files[0] == 4 && files[1] == 3);
+    expect(listing.rows.is_empty());
+
+    listing.rows.push(Ok((2,Preserve)));
+    listing.rows.push(Err(17));
+    listing.rows.push(Ok((8,Remove)));
+    let preserved = policy::inventory(&mut listing, &mut files);
+    expect(matches!(preserved, Ok(false)));
+    expect(listing.rows.len() == 2 && files.len() == 2);
+    let error = policy::inventory(&mut listing, &mut files);
+    expect(matches!(error, Err(17)));
+    expect(listing.rows.len() == 1 && files.len() == 2);
 }
 
 struct Steps {

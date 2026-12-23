@@ -17,6 +17,8 @@ pub mod mise_install;
 #[path = "staging.rs"]
 mod staging;
 #[cfg(not(verus_keep_ghost))]
+use crate::mise_install;
+#[cfg(not(verus_keep_ghost))]
 use crate::staging;
 pub use staging::{
     InstallPublication, compare_adoption, publish_install, removable_stage_member, reuse_payload,
@@ -684,6 +686,100 @@ pub fn record_entry<T>(files: &mut Vec<T>, item:T, action:CleanupEntry) -> (proc
         CleanupEntry::Marker => true,
         CleanupEntry::Preserve => false,
         CleanupEntry::Remove => { files.push(item); true }
+    }
+}
+
+/// Only non-markers need a type observation. Preserve the original lookup error.
+pub fn entry_regular<E,F: FnOnce() -> Result<bool,E>>(marker: bool, inspect: F)
+    -> (out: Result<bool,E>)
+    requires !marker ==> inspect.requires(()),
+    ensures if marker { out == Ok::<bool,E>(false) } else { inspect.ensures((),out) },
+{
+    if marker { Ok(false) } else { inspect() }
+}
+
+/// Directory order is supplied by the host. Consume one observation at a time so
+/// an unknown member stops the scan before a later filesystem error can mask it.
+pub trait StageEntries<T,E> {
+    spec fn pending(&self) -> Seq<Result<(T,CleanupEntry),E>>;
+
+    fn next(&mut self) -> (item: Option<Result<(T,CleanupEntry),E>>)
+        ensures if old(self).pending().len() == 0 {
+            item is None && final(self).pending() == old(self).pending()
+        } else {
+            item == Some(old(self).pending().first()) &&
+                final(self).pending() == old(self).pending().drop_first()
+        };
+}
+
+pub open spec fn inventory_result<T,E>(pending: Seq<Result<(T,CleanupEntry),E>>, files: Seq<T>)
+    -> (Result<bool,E>, Seq<T>, Seq<Result<(T,CleanupEntry),E>>)
+    decreases pending.len(),
+{
+    if pending.len() == 0 { (Ok(true), files, pending) } else {
+        let tail = pending.drop_first();
+        match pending.first() {
+            Err(e) => (Err(e), files, tail),
+            Ok((_, CleanupEntry::Preserve)) => (Ok(false), files, tail),
+            Ok((_, CleanupEntry::Marker)) => inventory_result(tail, files),
+            Ok((path, CleanupEntry::Remove)) => inventory_result(tail, files.push(path)),
+        }
+    }
+}
+
+pub fn inventory<T,E,S: StageEntries<T,E>>(entries: &mut S, files: &mut Vec<T>)
+    -> (out: Result<bool,E>)
+    ensures (out, final(files)@, final(entries).pending()) ==
+        inventory_result(old(entries).pending(), old(files)@),
+{
+    loop
+        invariant inventory_result(entries.pending(), files@) ==
+            inventory_result(old(entries).pending(), old(files)@),
+        decreases entries.pending().len(),
+    {
+        match entries.next() {
+            None => return Ok(true),
+            Some(Err(error)) => return Err(error),
+            Some(Ok((path, action))) => {
+                if !record_entry(files, path, action) { return Ok(false); }
+            }
+        }
+    }
+}
+
+/// checked_map over unit results needs no per-file output storage.
+pub fn remove_files<'a,T,E,F: Fn(&'a T) -> Result<(),E>>(files: &'a [T], remove: F)
+    -> (out: Result<bool,E>)
+    requires forall|i:int| 0 <= i < files.len() ==> remove.requires((&files[i],)),
+    ensures match out {
+        Ok(done) => done && forall|i:int| 0 <= i < files.len() ==>
+            remove.ensures((&files[i],),Ok(())),
+        Err(e) => exists|i:int| 0 <= i < files.len() &&
+            remove.ensures((&files[i],),Err(e)) &&
+            forall|j:int| 0 <= j < i ==> remove.ensures((&files[j],),Ok(())),
+    },
+{
+    match mise_install::checked_map(files, remove) {
+        Ok(_values) => {
+            assert forall|i:int| 0 <= i < files.len() implies
+                remove.ensures((&files[i],),Ok(())) by {
+                assert(_values[i] == ());
+            }
+            Ok(true)
+        }
+        Err(error) => {
+            proof {
+                let prior = choose|xs:Seq<()>| #![trigger xs.len()]
+                    xs.len() < files.len() && remove.ensures((&files[xs.len() as int],),Err(error))
+                    && forall|i:int| 0 <= i < xs.len() ==> remove.ensures((&files[i],),Ok(#[trigger] xs[i]));
+                assert forall|i:int| 0 <= i < prior.len() implies
+                    remove.ensures((&files[i],),Ok(())) by {
+                    assert(prior[i] == ());
+                }
+                assert(remove.ensures((&files[prior.len() as int],),Err(error)));
+            }
+            Err(error)
+        }
     }
 }
 
