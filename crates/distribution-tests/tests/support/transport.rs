@@ -304,6 +304,14 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             eprintln!("private-diagnostic");
             match env::var("FIXTURE_LOGIN").as_deref() {
                 Ok("yes") => print!("logged-in-secret\r\n"),
+                Ok("lf") => println!("logged-in-secret"),
+                Ok("raw") => print!("logged-in-secret"),
+                Ok("empty") => println!(),
+                Ok("extra") => print!("logged-in-secret\n\n"),
+                Ok("failed") => {
+                    println!("logged-in-secret");
+                    process::exit(2);
+                }
                 Ok("bad") => println!("logged-in-secret\nInjected: value"),
                 _ => process::exit(1),
             }
