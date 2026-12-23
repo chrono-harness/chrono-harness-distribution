@@ -169,8 +169,39 @@ fn main() {
     if let Ok(code) = env::var("CHRONO_FIXTURE_CURL_FAILURE") {
         process::exit(code.parse().unwrap());
     }
+    let output = Path::new(&args[14]);
+    let stage = output.parent().unwrap();
+    if let Some(log) = env::var_os("CHRONO_FIXTURE_LEASE_LOG")
+        && stage
+            .parent()
+            .is_some_and(|dir| dir.ends_with(".chrono-harness/distribution-work"))
+    {
+        use std::os::unix::fs::MetadataExt;
+        let expected = fs::metadata(stage).unwrap();
+        // The parent holds a reader too. Observe this child's descriptors before opening the stage.
+        let inherited = fs::read_dir("/dev/fd").unwrap().any(|entry| {
+            fs::metadata(entry.unwrap().path()).is_ok_and(|fd| {
+                fd.is_dir() && (fd.dev(), fd.ino()) == (expected.dev(), expected.ino())
+            })
+        });
+        assert!(inherited, "no inherited stage lease for {member}");
+        assert!(matches!(
+            fs::File::open(stage).unwrap().try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        writeln!(log, "{member}").unwrap();
+        if env::var_os("CHRONO_FIXTURE_DIRECTORY").is_some() && member == "release.json" {
+            fs::create_dir(output).unwrap();
+            return;
+        }
+    }
     let source = env::var_os("CHRONO_FIXTURE_RELEASE").unwrap();
-    fs::copy(Path::new(&source).join(member), &args[14]).unwrap();
+    fs::copy(Path::new(&source).join(member), output).unwrap();
 }
 
 #[cfg(not(verus_keep_ghost))]
