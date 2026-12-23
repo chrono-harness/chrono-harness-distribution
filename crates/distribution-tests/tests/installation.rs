@@ -2541,9 +2541,30 @@ fn mise_registry_rejects_invalid_config_selectors_before_starting_the_installer(
     }
     for (tools, reason) in [
         (Value::Null, "Cannot iterate over null (null)"),
+        (json!(false), "Cannot iterate over boolean (false)"),
+        (json!(7), "Cannot iterate over number (7)"),
+        (json!("bad"), "Cannot iterate over string (\"bad\")"),
         (json!([]), ""),
         (json!([{"program":"mise"}]), ""),
         (json!({"system":{"program":"mise"}}), ""),
+        (
+            json!([{"program":".chrono-harness/bin"},{"program":".chrono-harness/bins/other"}]),
+            "",
+        ),
+        (json!([null, false]), "startswith() requires string inputs"),
+        (json!([{}, 9]), "startswith() requires string inputs"),
+        (
+            json!([true, null]),
+            "Cannot index boolean with string \"program\"",
+        ),
+        (
+            json!([9, "later"]),
+            "Cannot index number with string \"program\"",
+        ),
+        (
+            json!([[], {}]),
+            "Cannot index array with string \"program\"",
+        ),
         (
             json!([{"program":".chrono-harness/bin/tool"},{"program":null}]),
             "startswith() requires string inputs",
@@ -3081,9 +3102,24 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     );
     assert!(harness.join("bin").is_dir());
     assert!(!receipt.exists());
+    // Read the entire selection before binding its first valid program.
+    fs::write(
+        &registry,
+        "{\"tools\":[{\"program\":\".chrono-harness/bin/fixture\"},\nfalse, null]}\n\n",
+    )
+    .unwrap();
+    let rejected = cmd.output().unwrap();
+    assert_eq!(rejected.status.code(), Some(5));
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        rejected.stderr,
+        b"jq: error (at .chrono-harness/config.json:2): Cannot index boolean with string \"program\"\n"
+    );
+    assert!(!harness.join("bin/fixture").exists());
+    assert!(!receipt.exists());
     save(
         &registry,
-        &json!({"tools":[{"program":".chrono-harness/bin/fixture"},{"program":".chrono-harness/bin/nested/invalid"}]}),
+        &json!({"tools":[{"program":"system"},{"program":".chrono-harness/bin/fixture"},{"program":".chrono-harness/bin/nested/invalid"}]}),
     );
     fs::remove_file(stage.path().join("cat")).unwrap();
     let no_cat = cmd.output().unwrap();
