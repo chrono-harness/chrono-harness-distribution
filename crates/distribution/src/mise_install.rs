@@ -297,6 +297,39 @@ pub fn collect_fixed_table(disabled: bool, overridden:bool, declared: bool) -> (
 
 pub enum PageSource { Cached, Host, Resolver }
 
+/// A proxy or interim response can precede the final response. Every new
+/// status line starts a fresh quota observation, even if its code is missing.
+fn response_line<'a>(prior: (Option<&'a str>, bool), status: Option<Option<&'a str>>,
+    exhausted: bool) -> (out: (Option<&'a str>, bool))
+    ensures match status {
+        Some(code) => out == (code, false),
+        None => out == (prior.0, prior.1 || exhausted),
+    },
+{
+    match status {
+        Some(code) => (code, false),
+        None => (prior.0, prior.1 || exhausted),
+    }
+}
+
+fn page_failure(response: (Option<&str>, bool)) -> (message: Option<&'static str>)
+    ensures match response.0 {
+        None => message is None,
+        Some(code) => if code@ == "429"@ || (code@ == "403"@ && response.1) {
+            message == Some("GitHub API rate limit reached.")
+        } else if code@ == "401"@ || code@ == "403"@ {
+            message == Some("GitHub API access denied.")
+        } else { message is None },
+    },
+{
+    let Some(code) = response.0 else { return None; };
+    if code == "429" || (code == "403" && response.1) {
+        Some("GitHub API rate limit reached.")
+    } else if code == "401" || code == "403" {
+        Some("GitHub API access denied.")
+    } else { None }
+}
+
 pub fn page_source(cached:bool, observed:bool) -> (out:PageSource)
     ensures out == if cached {PageSource::Cached} else if observed {PageSource::Host} else {PageSource::Resolver},
 { if cached {PageSource::Cached} else if observed {PageSource::Host} else {PageSource::Resolver} }
@@ -1799,7 +1832,7 @@ mod native {
             }
             Ok(PathBuf::from(OsString::from_vec(path)))
         }
-        // verus-boundary 5248481ebc022ee5942ba3c6fd294ef40d05ad14a998851f7cb5e09e99101006 Run curl and the resolver for each page requested by advance_page and preserve HTTP diagnostics.
+        // verus-boundary da67596419d66d398222c5ce93f9f8b34d18d0361b3b81d941aba3de6bbd124a Invoke curl and the resolver, decode header fields for response_line and emit the page_failure diagnostic.
         fn host_pages(&self, seed: &Path, repository: &str, pages: &Path) -> Result<()> {
             use std::io::Seek;
             self.file_command("pages", Command::new("mkdir").arg(pages))?;
@@ -1842,22 +1875,19 @@ mod native {
                     .and_then(checked_output),
                 ) {
                     if let Ok(response) = fs::read_to_string(&headers) {
-                        let limited = response.lines().any(|line| {
-                            line.split_once(':').is_some_and(|(name, value)| {
+                        let mut current = (None, false);
+                        for line in response.lines() {
+                            let status = line
+                                .starts_with("HTTP/")
+                                .then(|| line.split_ascii_whitespace().nth(1));
+                            let exhausted = line.split_once(':').is_some_and(|(name, value)| {
                                 name.eq_ignore_ascii_case("x-ratelimit-remaining")
                                     && value.trim() == "0"
-                            })
-                        });
-                        match response
-                            .lines()
-                            .filter(|l| l.starts_with("HTTP/"))
-                            .next_back()
-                            .and_then(|l| l.split_ascii_whitespace().nth(1))
-                        {
-                            Some("429") => eprintln!("GitHub API rate limit reached."),
-                            Some("403") if limited => eprintln!("GitHub API rate limit reached."),
-                            Some("401" | "403") => eprintln!("GitHub API access denied."),
-                            _ => {}
+                            });
+                            current = super::response_line(current, status, exhausted);
+                        }
+                        if let Some(message) = super::page_failure(current) {
+                            eprintln!("{message}");
                         }
                     }
                     eprintln!("Failed to read releases for {repository} (page {page}).");

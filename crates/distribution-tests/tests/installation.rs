@@ -2015,10 +2015,24 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     save(&request, &plan);
     for (response, message) in [
         (
-            "HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\n",
-            "GitHub API rate limit reached.",
+            "HTTP/1.1 200 Connection established\r\nX-RateLimit-Remaining: 0\r\n\r\nHTTP/2 403\r\nX-RateLimit-Remaining: 7\r\n",
+            "GitHub API access denied.\n",
         ),
-        ("HTTP/2 401\r\n", "GitHub API access denied."),
+        (
+            "HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\n",
+            "GitHub API rate limit reached.\n",
+        ),
+        (
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/2 403\r\nx-Ratelimit-remaining:\t0 \r\n",
+            "GitHub API rate limit reached.\n",
+        ),
+        ("HTTP/2 429\r\n", "GitHub API rate limit reached.\n"),
+        (
+            "HTTP/2 401\r\nX-RateLimit-Remaining: 0\r\n",
+            "GitHub API access denied.\n",
+        ),
+        ("HTTP/2 429\r\n\r\nHTTP/2 502\r\n", ""),
+        ("HTTP/2 403\r\n\r\nHTTP/2\r\n", ""),
     ] {
         let (calls, stderr) = run(
             &[
@@ -2029,7 +2043,13 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
             ],
             22,
         );
-        assert!(String::from_utf8_lossy(&stderr).contains(message));
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            format!(
+                "curl fixture failed\n{message}Failed to read releases for example/project (page 1).\n"
+            ),
+            "{response:?}"
+        );
         assert_eq!(
             calls
                 .iter()
