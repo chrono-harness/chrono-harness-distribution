@@ -84,6 +84,9 @@ struct Fixture {
 #[cfg(test)]
 impl Fixture {
     fn new() -> Self {
+        Self::for_platform(&platform())
+    }
+    fn for_platform(key: &str) -> Self {
         let host = tempdir().unwrap();
         let release = tempfile::Builder::new()
             .prefix("chrono release's $literal `literal` ")
@@ -98,7 +101,7 @@ impl Fixture {
             ("alpha", include_bytes!("fixtures/alpha-v1.sh")),
             ("beta", include_bytes!("fixtures/beta-v1.sh")),
         ] {
-            let file = format!("{name}-{}", platform());
+            let file = format!("{name}-{key}");
             let path = release.path().join(&file);
             fs::write(&path, body).unwrap();
             let (sha256, size) = file_identity(&path).unwrap();
@@ -109,7 +112,7 @@ impl Fixture {
             version: "v0.1.0-beta.1".into(),
             source_commit: "1".repeat(40),
             source_tree: "2".repeat(40),
-            platforms: BTreeMap::from([(platform(), tools)]),
+            platforms: BTreeMap::from([(key.to_owned(), tools)]),
         };
         let manifest = release.path().join("release.json");
         save(&manifest, &serde_json::to_value(r).unwrap());
@@ -1093,6 +1096,46 @@ fn assemble_rejects_different_sources_and_corrupt_members_without_output() {
 }
 
 #[test]
+fn assembly_rejects_duplicate_platform_before_copy_and_mismatched_members_before_publish() {
+    let first = Fixture::for_platform("linux-aarch64");
+    for (key, fault) in [
+        ("linux-aarch64", "duplicate platform: linux-aarch64"),
+        ("macos-x86_64", "platform release members differ"),
+    ] {
+        let second = Fixture::for_platform(key);
+        if key == "linux-aarch64" {
+            // A second failure would mask the duplicate if staging ran first.
+            fs::remove_file(second.release.path().join("alpha-linux-aarch64")).unwrap();
+        } else {
+            let mut r: Value =
+                serde_json::from_slice(&fs::read(&second.manifest).unwrap()).unwrap();
+            r["platforms"][key].as_object_mut().unwrap().remove("beta");
+            save(&second.manifest, &r);
+        }
+        let target = first.host.path().join("combined");
+        let result = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .arg("assemble")
+            .arg("--source-dir")
+            .arg(first.release.path())
+            .arg("--input")
+            .arg(first.release.path())
+            .arg("--input")
+            .arg(second.release.path())
+            .arg("--output")
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(
+            result.stderr,
+            format!("E_DISTRIBUTION: {fault}\n").as_bytes()
+        );
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read_dir(first.host.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn assembly_promotion_preserves_input_bytes_and_requires_the_exact_input_version() {
     for mutation in ["none", "version", "corrupt", "unpaired"] {
         let f = Fixture::new();
@@ -1173,17 +1216,338 @@ fn assembly_promotion_preserves_input_bytes_and_requires_the_exact_input_version
 
 #[cfg(test)]
 fn real_installer(f: &Fixture) {
+    bind_installer(f, &platform(), None);
+}
+
+#[cfg(test)]
+fn bind_installer(f: &Fixture, key: &str, sample: Option<&[u8]>) {
     let installer = Path::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
-    let target = f
-        .release
-        .path()
-        .join(format!("chrono-distribution-{}", platform()));
-    fs::copy(installer, &target).unwrap();
+    let target = f.release.path().join(format!("chrono-distribution-{key}"));
+    match sample {
+        Some(bytes) => fs::write(&target, bytes).unwrap(),
+        None => {
+            fs::copy(installer, &target).unwrap();
+        }
+    }
     let (hash, size) = file_identity(&target).unwrap();
     let mut r: Value = serde_json::from_slice(&fs::read(&f.manifest).unwrap()).unwrap();
-    r["platforms"][platform()]["chrono-distribution"]["sha256"] = json!(hash);
-    r["platforms"][platform()]["chrono-distribution"]["size"] = json!(size);
+    r["platforms"][key]["chrono-distribution"]["sha256"] = json!(hash);
+    r["platforms"][key]["chrono-distribution"]["size"] = json!(size);
     save(&f.manifest, &r);
+}
+
+#[test]
+fn object_declarations_require_both_the_section_and_its_exact_payload() {
+    let original = fs::read(env!("CARGO_BIN_EXE_chrono-distribution-test-cli")).unwrap();
+    let section = if cfg!(target_os = "macos") {
+        "__chrono_launch"
+    } else {
+        ".chrono_launch"
+    };
+    for needle in [section, "launch-release-v1"] {
+        // These altered images are data for the object reader only.
+        let mut bytes = original.clone();
+        for offset in original
+            .windows(needle.len())
+            .enumerate()
+            .filter_map(|(i, window)| (window == needle.as_bytes()).then_some(i))
+        {
+            bytes[offset + needle.len() - 1] = b'2';
+        }
+        assert!(bytes != original, "marker absent: {needle}");
+        let f = Fixture::new();
+        bind_installer(&f, &platform(), Some(&bytes));
+        let target = f.host.path().join("package");
+        run(&[
+            "assemble".into(),
+            "--input".into(),
+            f.release.path().display().to_string(),
+            "--output".into(),
+            target.display().to_string(),
+            "--source-dir".into(),
+            f.release.path().display().to_string(),
+        ])
+        .unwrap();
+        let script = fs::read_to_string(target.join("install.sh")).unwrap();
+        assert!(!script.contains("launch-release-v1"));
+        assert!(script.contains("    adopt_manifest\n    install_tools"));
+    }
+}
+
+#[test]
+fn mixed_assembly_keeps_platform_assets_and_dispatches_by_declaration() {
+    const URL: &str = "https://release.example.invalid/v1/";
+    const CURL: &str = env!("CARGO_BIN_EXE_distribution-transport-fixture");
+    let local = platform();
+    let other_key = if local.starts_with("macos-") {
+        "linux-aarch64"
+    } else {
+        "macos-x86_64"
+    };
+    let mut keys = [local.as_str(), other_key];
+    keys.sort();
+    for (modern, legacy, https) in [
+        (local.as_str(), other_key, false),
+        (other_key, local.as_str(), true),
+    ] {
+        let new = Fixture::for_platform(modern);
+        let old = Fixture::for_platform(legacy);
+        bind_installer(&new, modern, None);
+        let location = new.release.path().canonicalize().unwrap();
+        let mut expected: Value =
+            serde_json::from_slice(&fs::read(&new.manifest).unwrap()).unwrap();
+        let other: Value = serde_json::from_slice(&fs::read(&old.manifest).unwrap()).unwrap();
+        expected["platforms"][legacy] = other["platforms"][legacy].clone();
+        let assemble = |a: &Fixture, b: &Fixture, out: &Path| {
+            let mut args = vec![
+                "assemble".into(),
+                "--input".into(),
+                a.release.path().display().to_string(),
+                "--input".into(),
+                b.release.path().display().to_string(),
+                "--output".into(),
+                out.display().to_string(),
+            ];
+            if https {
+                args.extend([
+                    "--base-url".into(),
+                    URL.into(),
+                    "--curl".into(),
+                    CURL.into(),
+                ]);
+            } else {
+                args.extend(["--source-dir".into(), location.display().to_string()]);
+            }
+            let report = run(&args).unwrap();
+            assert_eq!(report["platforms"], json!(keys));
+            assert_eq!(report["version"], expected["version"]);
+            let manifest: Value =
+                serde_json::from_slice(&fs::read(out.join("release.json")).unwrap()).unwrap();
+            assert_eq!(manifest, expected);
+            for (f, key) in [(&new, modern), (&old, legacy)] {
+                for name in ["alpha", "beta", "chrono-distribution"] {
+                    let file = format!("{name}-{key}");
+                    assert!(
+                        fs::read(out.join(&file)).unwrap()
+                            == fs::read(f.release.path().join(file)).unwrap()
+                    );
+                }
+            }
+            assert_eq!(
+                fs::metadata(out.join("install.sh")).unwrap().mode() & 0o777,
+                0o755
+            );
+            report
+        };
+        let package = new.host.path().join("package");
+        let reverse = old.host.path().join("reverse");
+        let report = assemble(&new, &old, &package);
+        assert_eq!(report, assemble(&old, &new, &reverse));
+        for file in ["release.json", "install.sh"] {
+            assert_eq!(
+                fs::read(package.join(file)).unwrap(),
+                fs::read(reverse.join(file)).unwrap()
+            );
+        }
+        for name in ["alpha", "beta", "chrono-distribution"] {
+            let file = format!("{name}-{legacy}");
+            fs::copy(package.join(&file), location.join(file)).unwrap();
+        }
+        fs::copy(package.join("release.json"), location.join("release.json")).unwrap();
+        let script = package.join("install.sh");
+        let text = fs::read_to_string(&script).unwrap();
+        assert!(text.contains(&format!("    case \"$platform\" in\n        '{modern}')\n")));
+        let downloads = tempdir().unwrap();
+        let root = new.host.path().canonicalize().unwrap();
+        let tools = shell_tools(&root);
+        if modern == local {
+            // The mock interprets the pinned template. The unmodified local
+            // CLI consumes the resulting handoff and the new lock itself.
+            let host = tempdir().unwrap();
+            for locked in [false, true] {
+                let mut cmd = bootstrap_command();
+                shell_environment(&mut cmd, &tools, downloads.path());
+                if locked {
+                    cmd.arg(host.path().join(".chrono-harness/install.sh"));
+                } else {
+                    cmd.arg(&script).args(["--tool", "alpha"]);
+                }
+                let out = cmd.arg("--host-root").arg(host.path()).output().unwrap();
+                assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+                let reports: Vec<Value> = String::from_utf8(out.stdout)
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                assert_eq!(reports.len(), if locked { 1 } else { 2 });
+                if !locked {
+                    assert_eq!(reports[0]["lock"], ".chrono-harness/distribution.json");
+                    assert_eq!(reports[0]["bootstrap"], ".chrono-harness/install.sh");
+                }
+                let installed = reports.last().unwrap();
+                assert_eq!(installed["schema"], "chrono-install-result/v1");
+                assert_eq!(installed["platform"], local);
+                assert_eq!(installed["manifest"], report["manifest"]);
+                assert_eq!(installed["installed"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    fs::read(host.path().join(".chrono-harness/bin/alpha")).unwrap(),
+                    include_bytes!("fixtures/alpha-v1.sh").as_slice()
+                );
+                assert!(!host.path().join(".chrono-harness/bin/beta").exists());
+            }
+        }
+        let launch = |key: &str, entry: &Path| {
+            let mut cmd = bootstrap_command();
+            shell_environment(&mut cmd, &tools, downloads.path());
+            cmd.arg(entry)
+                .arg("--host-root")
+                .arg(&root)
+                .env("CHRONO_FIXTURE_PLATFORM", key)
+                .env("CHRONO_FIXTURE_RELEASE", &location);
+            cmd
+        };
+        let calls = |cmd: &mut Command, stage: &str, code: i32| {
+            let result = cmd.env("CHRONO_FIXTURE_STOP", stage).output().unwrap();
+            assert_eq!(result.status.code(), Some(code), "{result:?}");
+            let diagnostic = if stage.is_empty() {
+                String::new()
+            } else {
+                format!("stopped at {stage}\n")
+            };
+            assert_eq!(result.stderr, diagnostic.as_bytes());
+            assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 0);
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<(PathBuf, Vec<String>)>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let install = json!(["install", "--host-root", root]);
+        for (replace, explicit, stop, code) in [
+            (false, false, "", 0),
+            (true, false, "", 0),
+            (false, true, "", 0),
+            (true, true, "", 0),
+            (true, true, "adopt", 23),
+            (false, false, "install", 29),
+        ] {
+            let mut cmd = launch(legacy, &script);
+            if explicit {
+                cmd.args(["--tool", "beta", "--tool", "alpha"]);
+            }
+            if replace {
+                cmd.arg("--replace");
+            }
+            let log = calls(&mut cmd, stop, code);
+            assert_eq!(log.len(), if stop == "adopt" { 1 } else { 2 });
+            let program = &log[0].0;
+            assert_eq!(program.file_name().unwrap(), "chrono-distribution");
+            let tmp = program.parent().unwrap();
+            assert_eq!(tmp.parent(), Some(downloads.path()));
+            let mut args = vec![
+                "adopt".into(),
+                "--host-root".into(),
+                root.display().to_string(),
+                "--manifest".into(),
+                tmp.join("release.json").display().to_string(),
+            ];
+            if https {
+                args.extend([
+                    "--base-url".into(),
+                    URL.into(),
+                    "--curl".into(),
+                    CURL.into(),
+                ]);
+            } else {
+                args.extend(["--source-dir".into(), location.display().to_string()]);
+            }
+            if replace {
+                args.push("--replace".into());
+            }
+            let selected: &[&str] = if explicit {
+                &["beta", "alpha"]
+            } else {
+                &["alpha", "beta", "chrono-distribution"]
+            };
+            for tool in selected {
+                args.extend(["--tool".into(), tool.to_string()]);
+            }
+            assert_eq!(log[0].1, args);
+            if log.len() == 2 {
+                assert_eq!(&log[1].0, program);
+                assert_eq!(json!(log[1].1), install);
+            }
+        }
+        let (digest, size) = file_identity(&package.join("release.json")).unwrap();
+        for (stop, code) in [("", 0), ("launch-release-v1", 31)] {
+            let log = calls(
+                launch(modern, &script).args(["--tool", "beta", "--replace"]),
+                stop,
+                code,
+            );
+            assert_eq!(log.len(), 1);
+            let tmp = log[0].0.parent().unwrap();
+            assert_eq!(tmp.parent(), Some(downloads.path()));
+            assert_eq!(
+                json!(log[0].1),
+                json!([
+                    "launch-release-v1",
+                    root,
+                    tmp,
+                    if https { "https" } else { "directory" },
+                    if https {
+                        URL
+                    } else {
+                        location.to_str().unwrap()
+                    },
+                    if https { CURL } else { "" },
+                    digest,
+                    size.to_string(),
+                    "true",
+                    "alpha beta chrono-distribution",
+                    "beta"
+                ])
+            );
+        }
+        if https {
+            assert!(
+                calls(
+                    launch(legacy, &script).env("CHRONO_FIXTURE_FAIL_MEMBER", "release.json"),
+                    "",
+                    37
+                )
+                .is_empty()
+            );
+        }
+        adopt(
+            &root,
+            &package.join("release.json"),
+            Source::Directory {
+                path: location.clone(),
+            },
+            &["alpha".into()],
+            false,
+        )
+        .unwrap();
+        let bound = root.join(".chrono-harness/install.sh");
+        for key in [modern, legacy] {
+            let log = calls(&mut launch(key, &bound), "", 0);
+            assert_eq!(log.len(), 1);
+            assert_eq!(json!(log[0].1), install);
+        }
+        let mut broken = fs::read(location.join("release.json")).unwrap();
+        broken[0] ^= 1;
+        fs::write(location.join("release.json"), broken).unwrap();
+        let failure = launch(legacy, &script).output().unwrap();
+        assert_eq!(failure.status.code(), Some(1));
+        assert!(failure.stdout.is_empty());
+        let reason = String::from_utf8(failure.stderr).unwrap();
+        assert!(
+            reason.starts_with("E_DISTRIBUTION_BOOTSTRAP: integrity mismatch: ")
+                && reason.ends_with("/release.json\n")
+        );
+        assert_eq!(fs::read_dir(downloads.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]

@@ -35,6 +35,7 @@ mod runtime {
     }
     fn profile(
         script: &str,
+        platform: &str,
     ) -> Result<(BTreeMap<String, String>, BTreeMap<String, (String, u64)>), String> {
         let domain: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/bootstrap-domain.json")).unwrap();
@@ -89,7 +90,7 @@ mod runtime {
             }
             (
                 script.replacen(&dispatch, "", 1),
-                keys.contains(&chrono_distribution::platform()),
+                keys.iter().any(|key| key == platform),
             )
         } else {
             (script.to_owned(), direct)
@@ -297,6 +298,29 @@ mod runtime {
     }
     fn installer(program: &Path, args: &[String]) -> Result<i32, String> {
         let bytes = fs::read(program).map_err(|e| e.to_string())?;
+        // A simulated platform may inspect the two registered samples, never
+        // execute them. Record the argv at the installer boundary, including
+        // the temporary path, before injecting a failure at a specific call.
+        if env::var_os("CHRONO_FIXTURE_PLATFORM").is_some() {
+            let bound = env::var_os("CHRONO_FIXTURE_INSTALLER").ok_or("unbound sample")?;
+            if bytes != include_bytes!("../fixtures/installer-ok.sh").as_slice()
+                && bytes != fs::read(bound).map_err(|e| e.to_string())?
+            {
+                return Err("unknown simulated installer".into());
+            }
+            println!("{}", serde_json::json!([program, args]));
+            let stage = args[0].as_str();
+            if env::var("CHRONO_FIXTURE_STOP").as_deref() == Ok(stage) {
+                eprintln!("stopped at {stage}");
+                return Ok(match stage {
+                    "adopt" => 23,
+                    "install" => 29,
+                    "launch-release-v1" => 31,
+                    _ => return Err("unknown installer stage".into()),
+                });
+            }
+            return Ok(0);
+        }
         for (sample, code) in [
             (include_bytes!("../fixtures/installer-ok.sh").as_slice(), 0),
             (
@@ -337,7 +361,13 @@ mod runtime {
                 &args[1..],
             )
         };
-        let (profile, installers) = profile(&script)?;
+        let platform = match env::var("CHRONO_FIXTURE_PLATFORM") {
+            Ok(key) => key,
+            Err(env::VarError::NotPresent) => chrono_distribution::platform(),
+            Err(_) => return Err("invalid fixture platform".into()),
+        };
+        // profile admits only the finite platform domain as installer keys.
+        let (profile, installers) = profile(&script, &platform)?;
         let adopt = profile["mode"] == "adopt";
         let mut root = PathBuf::from(".");
         let mut host_seen = false;
@@ -389,7 +419,6 @@ mod runtime {
             }
         }
         let root = fs::canonicalize(root).map_err(|_| "host root must be an existing directory")?;
-        let platform = chrono_distribution::platform();
         let (digest, size) = installers
             .get(&platform)
             .ok_or("release has no fixture platform installer")?;
