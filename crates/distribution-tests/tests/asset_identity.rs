@@ -191,6 +191,63 @@ fn signal_installation_restores_only_the_successful_prefix() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn dynamic_install_aborts_before_using_partial_data() {
+    use chrono_distribution::mise_install::{
+        page_directory, page_inputs, prepare_seed, write_recipe,
+    };
+    for (owner, repo) in [
+        ("a@b", "c"),
+        ("a", "b@c"),
+        ("", "r"),
+        ("..", "r"),
+        ("a", "a/b"),
+    ] {
+        assert!(page_directory(owner, repo).is_none());
+    }
+    assert_ne!(page_directory("x", "y-z"), page_directory("x-y", "z"));
+    assert_ne!(page_directory("x", "z"), page_directory("y", "z"));
+    let log = std::cell::RefCell::new(Vec::new());
+    for stop in 1..=5 {
+        log.borrow_mut().clear();
+        let step = |n: u8| {
+            log.borrow_mut().push(n);
+            if stop == n { Err(n) } else { Ok(()) }
+        };
+        let result = prepare_seed(|| step(1), || step(2), || step(3).map(|_| 42), || step(4));
+        assert_eq!(result, if stop < 5 { Err(stop) } else { Ok(42) });
+        assert_eq!(*log.borrow(), (1..=stop.min(4)).collect::<Vec<_>>());
+    }
+    for observed in [true, false] {
+        let result = page_inputs(
+            false,
+            observed,
+            || Err(23),
+            || Err(22),
+            || -> Result<(), i32> { panic!() },
+        );
+        assert_eq!(result, Err(if observed { 23 } else { 22 }));
+        let read = page_inputs(
+            true,
+            observed,
+            || panic!(),
+            || panic!(),
+            || Ok::<_, i32>(17),
+        );
+        assert_eq!(read, Ok(17));
+        let failed = write_recipe(
+            observed,
+            "request",
+            |_| Err::<u8, _>(7),
+            |_| panic!(),
+            |_| Err::<u8, _>(9),
+            |_| panic!(),
+        );
+        assert_eq!(failed, Err(if observed { 7 } else { 9 }));
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn release_pages_use_returned_headers_and_stop_at_the_first_error() {
     use chrono_distribution::mise_install::{PageError, ReleasePages, read_pages};
     struct Source {

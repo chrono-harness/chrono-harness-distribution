@@ -718,11 +718,12 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             let ["-D", headers, "-o", body, url] = rest else {
                 panic!("unexpected page request {rest:?}")
             };
-            let page = url
-                .strip_prefix(
-                    "https://api.github.com/repos/example/project/releases?per_page=100&page=",
-                )
+            let (repository, page) = url
+                .strip_prefix("https://api.github.com/repos/")
+                .unwrap()
+                .split_once("/releases?per_page=100&page=")
                 .unwrap();
+            assert!(matches!(repository, "example/project" | "other/project"));
             let page: usize = page.parse().unwrap();
             assert!((1..=2).contains(&page));
             assert_eq!(
@@ -734,6 +735,7 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 format!("{page:020}.json")
             );
             if env::var_os("FIXTURE_API_ERROR").is_some()
+                || (repository == "other/project" && env::var_os("FIXTURE_OTHER_FAIL").is_some())
                 || (page == 2 && env::var("FIXTURE_SECOND_PAGE").as_deref() == Ok("fetch"))
             {
                 if let Ok(response) = env::var("FIXTURE_RESPONSE") {
@@ -743,7 +745,7 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 process::exit(22);
             }
             fs::write(headers, if page == 1 { "next" } else { "done" }).unwrap();
-            fs::write(body, b"[]").unwrap();
+            fs::write(body, serde_json::to_vec(&[repository]).unwrap()).unwrap();
         }
         ("chrono-host-release", ["resolve-install-v1", "--page-state", headers]) => {
             if Path::new(headers).ends_with("00000000000000000002.headers") {
@@ -859,18 +861,24 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             [
                 "resolve-install-v1",
                 "--download-pages",
-                "example/project",
+                repository @ ("example/project" | "other/project"),
                 pages,
             ],
         ) => {
             if let Ok(token) = env::var("FIXTURE_EXPECT_TOKEN") {
                 assert_eq!(env::var("GITHUB_TOKEN").unwrap(), token);
             }
-            if env::var_os("FIXTURE_API_ERROR").is_some() {
+            if env::var_os("FIXTURE_API_ERROR").is_some()
+                || (*repository == "other/project" && env::var_os("FIXTURE_OTHER_FAIL").is_some())
+            {
                 process::exit(22);
             }
             fs::create_dir(pages).unwrap();
-            fs::write(Path::new(pages).join("000001.json"), b"[]").unwrap();
+            fs::write(
+                Path::new(pages).join("000001.json"),
+                serde_json::to_vec(&[repository]).unwrap(),
+            )
+            .unwrap();
         }
         (
             "chrono-host-release",
@@ -878,7 +886,7 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 "resolve-install-v1",
                 "--fresh-mise-tool" | "--mise-tool",
                 command,
-                "example/project",
+                repository @ ("example/project" | "other/project"),
                 selector,
                 linux,
                 mac,
@@ -887,11 +895,38 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
         ) => {
             assert_eq!(*linux, format!("{command}-linux-x86_64"));
             assert_eq!(*mac, format!("{command}-macos-aarch64"));
+            for page in pages {
+                let source: Vec<String> = serde_json::from_slice(&fs::read(page).unwrap()).unwrap();
+                if source != [*repository] {
+                    eprintln!("wrong pages for {repository}: {source:?}");
+                    process::exit(41);
+                }
+                assert_eq!(
+                    Path::new(page)
+                        .parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap(),
+                    match *repository {
+                        "example/project" => "example@project",
+                        "other/project" => "other@project",
+                        _ => unreachable!(),
+                    }
+                );
+            }
             match pages {
-                [page] => assert!(Path::new(page).ends_with("project/000001.json")),
+                [page] => assert_eq!(Path::new(page).file_name().unwrap(), "000001.json"),
                 [one, two] => {
-                    assert!(Path::new(one).ends_with("project/00000000000000000001.json"));
-                    assert!(Path::new(two).ends_with("project/00000000000000000002.json"));
+                    assert_eq!(
+                        Path::new(one).file_name().unwrap(),
+                        "00000000000000000001.json"
+                    );
+                    assert_eq!(
+                        Path::new(two).file_name().unwrap(),
+                        "00000000000000000002.json"
+                    );
                 }
                 _ => panic!("unexpected resolver inputs: {pages:?}"),
             }
