@@ -113,6 +113,7 @@ dependencies = [
  "sha2",
  "shlex",
  "tempfile",
+ "toml",
  "verus_builtin_macros",
 ]
 

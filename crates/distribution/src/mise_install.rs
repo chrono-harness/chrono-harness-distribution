@@ -647,6 +647,122 @@ pub fn receipt_line(overlay: bool, selector:&str) -> (record:bool)
     ensures record == (!overlay && selector@ != "pinned"@),
 { !overlay && selector != "pinned" }
 
+/// The same platform selects the resolver asset, the installer checksum
+/// and the second platform to query for a portable receipt.
+fn install_targets(target:ActionPlatform)
+    -> (out:Option<(&'static str,&'static str,&'static str)>)
+    ensures out == match target {
+        ActionPlatform::LinuxX64 => Some(("linux-x64","linux-x86_64","macos-arm64")),
+        ActionPlatform::MacArm64 => Some(("macos-arm64","macos-aarch64","linux-x64")),
+        _ => None,
+    },
+{
+    match target {
+        ActionPlatform::LinuxX64 => Some(("linux-x64","linux-x86_64","macos-arm64")),
+        ActionPlatform::MacArm64 => Some(("macos-arm64","macos-aarch64","linux-x64")),
+        _ => None,
+    }
+}
+
+fn claim_receipt_key<'a>(keys:&mut std::collections::BTreeSet<&'a str>, name:&'a str, stamped:bool)
+    -> (accepted:bool)
+    requires vstd::laws_cmp::obeys_cmp::<&str>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&str>(),
+        vstd::std_specs::btree::btree_set_inv(old(keys)),
+    ensures accepted == (!old(keys).deep_view().contains(name@)
+        && (!stamped || (name@ != "_chrono_pins_sha256"@ && name@ != "_chrono_request_sha256"@))),
+        final(keys).deep_view() == if accepted { old(keys).deep_view().insert(name@) }
+            else { old(keys).deep_view() },
+{
+    if stamped && (name == "_chrono_pins_sha256" || name == "_chrono_request_sha256") {
+        return false;
+    }
+    keys.insert(name)
+}
+
+/// Only valid component names reach this point. A dot denotes a literal
+/// character in a command name, never a nested TOML table.
+fn receipt_key(name:&str) -> (key:String)
+    ensures key@ == if name.spec_bytes().contains(46u8) { "\""@ + name@ + "\""@ } else { name@ },
+{
+    let bytes=name.as_bytes();
+    for i in 0..bytes.len()
+        invariant bytes@ == name.spec_bytes(),
+            forall|j:int| 0 <= j < i ==> #[trigger] bytes[j] != 46,
+    {
+        if bytes[i] == 46 {
+            assert(bytes@.contains(46u8));
+            let mut key="\"".to_string();
+            key.push_str(name);
+            key.push_str("\"");
+            return key;
+        }
+    }
+    name.to_string()
+}
+
+struct Selected {
+    name: String,
+    version: String,
+    expected: String,
+}
+
+spec fn selection_row(name:&str, version:String, linux:String, mac:String) -> Seq<char> {
+    let key = if name.spec_bytes().contains(46u8) { "\""@ + name@ + "\""@ } else { name@ };
+    key + " = [\""@ + version@ + "\", \""@ + linux@ + "\", \""@ + mac@ + "\"]\n"@
+}
+
+/// Read exactly the fields needed by this selection. Return the first
+/// failed observation before staging any part of the entry.
+fn read_selection<'a,E,F:Fn(Option<&'a str>)->Result<String,E>>(
+    name:&str, platform:&'a str, other:&'a str, record:bool, read:F)
+    -> (out:Result<(Selected,Option<String>),E>)
+    requires read.requires((None,)), read.requires((Some(platform),)),
+        record ==> read.requires((Some(other),)),
+    ensures match out {
+        Ok((tool,row)) => tool.name@ == name@ && read.ensures((None,),Ok(tool.version))
+            && read.ensures((Some(platform),),Ok(tool.expected)) && match row {
+                None => !record,
+                Some(text) => record && exists|second:String|
+                    #[trigger] read.ensures((Some(other),),Ok(second))
+                    && text@ == if platform@ == "linux-x64"@ {
+                        selection_row(name,tool.version,tool.expected,second)
+                    } else { selection_row(name,tool.version,second,tool.expected) },
+            },
+        Err(e) => read.ensures((None,),Err(e)) || ((exists|v:String| #[trigger] read.ensures((None,),Ok(v)))
+            && (read.ensures((Some(platform),),Err(e)) || (record
+                && (exists|c:String| #[trigger] read.ensures((Some(platform),),Ok(c)))
+                && read.ensures((Some(other),),Err(e))))),
+    },
+{
+    let version=read(None)?;
+    assert(read.ensures((None,),Ok(version)));
+    let expected=read(Some(platform))?;
+    assert(read.ensures((Some(platform),),Ok(expected)));
+    let row=if record {
+        let second=read(Some(other))?;
+        assert(read.ensures((Some(other),),Ok(second)));
+        let (linux,mac)=selected_checksums(platform,&expected,&second);
+        let mut line=receipt_key(name);
+        line.push_str(" = [\"");
+        line.push_str(&version);
+        line.push_str("\", \"");
+        line.push_str(linux);
+        line.push_str("\", \"");
+        line.push_str(mac);
+        line.push_str("\"]\n");
+        Some(line)
+    } else { None };
+    Ok((Selected{name:name.to_string(),version,expected},row))
+}
+
+fn append_selection(selected:&mut Vec<Selected>, receipt:&mut String, tool:Selected, row:Option<String>)
+    ensures final(selected)@ == old(selected)@.push(tool),
+        final(receipt)@ == match row { Some(line) => old(receipt)@ + line@, None => old(receipt)@ },
+{
+    if let Some(line)=row { receipt.push_str(&line); }
+    selected.push(tool);
+}
+
 pub fn collect_fixed_table(disabled: bool, overridden:bool, declared: bool) -> (read:bool)
     ensures read == (declared && !disabled && !overridden),
 { !disabled && !overridden && declared }
@@ -2028,7 +2144,7 @@ pub use native::{run, run_action, run_fixed_components};
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::{
-        EntryError, Failure, Recipe, Step, admitted_target, recipe, registry_failure,
+        EntryError, Failure, Recipe, Selected, Step, admitted_target, recipe, registry_failure,
         require_registered, steps,
     };
     use crate::asset_identity::{self, Transaction};
@@ -2780,11 +2896,6 @@ mod native {
     fn report_error<T>(result: Result<T>) -> Result<T> {
         super::report_once(result, |message| eprintln!("{message}"))
     }
-    struct Selected {
-        name: String,
-        version: String,
-        expected: String,
-    }
     // verus-boundary 326889a47cb9ed481dddacf18c594b3254312c5c11cf3b2b6c1807df00baaeb6 Supply environment bytes, NotFound and process output to optional_observation and the credential checks.
     fn github_token() -> Result<Option<OsString>> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -3090,7 +3201,7 @@ mod native {
                 super::PageError::Overflow => "Release page count overflow".to_owned().into(),
             })
         }
-        // verus-boundary a4603887d3063d634a9f43a732aa1787998705af02984c7b6a25833625161b4e Supply private scratch, filesystem observations and process calls to prepare_seed, page_directory, page_inputs and write_recipe. Sort page paths and attach resolver_flag to the command.
+        // verus-boundary 6c4ddfed8db885aa92168f44689eaa7bff55a53398672d21a3636f089eab5555 Supply resolver assets in Linux, macOS order to selected_checksums. Bind scratch, files and commands to prepare_seed, page_directory, page_inputs and write_recipe.
         fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {
             if self.downloads.is_none() {
                 let supplied = env::temp_dir().canonicalize()?;
@@ -3114,11 +3225,11 @@ mod native {
                     "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v{}/chrono-host-release-{}?request={directory}",
                     resolver.version, self.machine
                 );
-                let digest = if self.platform == "linux-x64" {
-                    &resolver.linux_sha256
-                } else {
-                    &resolver.macos_sha256
-                };
+                let (digest, _) = super::selected_checksums(
+                    self.platform,
+                    &resolver.linux_sha256,
+                    &resolver.macos_sha256,
+                );
                 self.token = super::prepare_seed(
                     || {
                         self.external(
@@ -3252,7 +3363,7 @@ mod native {
                 },
             )
         }
-        // verus-boundary 69f3161012f10bb29e5c626c6b5fd2e29b75077bed48a121b771e086e67275d4 Read host files and mise output and emit recipe and receipt data for recipe, may_reuse_exact, receipt_line and selected_checksums.
+        // verus-boundary 35631bc3086abdb43574ae22d1b23b97378865ac0b99901cd2255ad499d3f8ea Observe the accepted fixed file, TOML and mise fields for recipe and read_selection. Stage rows admitted by receipt_line and claim_receipt_key before append_selection.
         fn resolve(&mut self) -> Result<()> {
             let fixed = if super::accepts_ci_pins(
                 self.plan.selection == Selection::Receipt,
@@ -3263,7 +3374,7 @@ mod native {
             } else {
                 None
             };
-            let fixed_text = match (fixed, self.plan.command_lines.get("fixed_pins")) {
+            let fixed_text = match (fixed.as_ref(), self.plan.command_lines.get("fixed_pins")) {
                 (Some(path), Some(line)) => {
                     let output = fs::File::create(&self.manifest)?;
                     checked_output(shell_io(
@@ -3308,6 +3419,7 @@ mod native {
             } else {
                 None
             };
+            let mut receipt_keys = BTreeSet::new();
             for tool in &self.plan.tools {
                 if !asset_identity::valid_name(tool.command.as_bytes()) {
                     return fail("Invalid tool name");
@@ -3324,7 +3436,7 @@ mod native {
                     self.channel.is_some(),
                     self.plan.command_lines.contains_key("fixed_table"),
                 ) {
-                    match env::var_os("CHRONO_CI_FIXED_PINS").filter(|p| !p.is_empty()) {
+                    match fixed.as_ref() {
                         Some(path) => report_error(self.shell_step(
                             "fixed_table",
                             Command::new("grep").arg("-Fqx").arg(&table).arg(path),
@@ -3418,32 +3530,33 @@ mod native {
                         .trim_end_matches('\n')
                         .to_owned())
                 };
-                let version = value(None)?;
-                let expected = value(Some(self.platform))?;
-                if receipt {
-                    let other = value(Some(self.other))?;
-                    let (linux, mac) = super::selected_checksums(self.platform, &expected, &other);
-                    let line = format!(
-                        "{} = [\"{version}\", \"{linux}\", \"{mac}\"]\n",
-                        tool.command
-                    );
-                    if self.environment_exported {
-                        fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(self.work.path().join("versions.toml"))?
-                            .write_all(line.as_bytes())?;
-                    }
-                    self.receipt.push_str(&line);
+                if receipt
+                    && !super::claim_receipt_key(
+                        &mut receipt_keys,
+                        &tool.command,
+                        self.receipt_inputs.is_some(),
+                    )
+                {
+                    return fail(format!("Conflicting receipt key: {}", tool.command));
+                }
+                let (selected, row) = super::read_selection(
+                    &tool.command,
+                    self.platform,
+                    self.other,
+                    receipt,
+                    value,
+                )?;
+                if let (Some(line), true) = (&row, self.environment_exported) {
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(self.work.path().join("versions.toml"))?
+                        .write_all(line.as_bytes())?;
                 }
                 if let Some(checksums) = &mut checksums {
-                    writeln!(checksums, "{} {expected}", tool.command)?;
+                    writeln!(checksums, "{} {}", selected.name, selected.expected)?;
                 }
-                self.selected.push(Selected {
-                    name: tool.command.clone(),
-                    version,
-                    expected,
-                });
+                super::append_selection(&mut self.selected, &mut self.receipt, selected, row);
             }
             Ok(())
         }
@@ -4191,7 +4304,7 @@ mod native {
         }
     }
 
-    // verus-boundary a1ca6c002a11f819952c93c2fe4bf027b07e4420e13f72cdcfdfe752fe985087 Supply request identity, startup files, platform and directories to startup, read_registry and mise_paths. Retain the guarded_install signal guard through finish_install and perform the selected removals.
+    // verus-boundary 6e87cbf30d8763471ad6ec4bcc48c008cd53bdc81ad85a0d48766ca81d3cd753 Supply request, files, platform and paths to startup, install_targets, read_registry and mise_paths. Retain the guarded_install signal guard through finish_install and perform the selected removals.
     pub fn run(args: &[String]) -> Result<()> {
         let Some(request) = super::install_request(args) else {
             return fail("expected install-mise --host-root ROOT --request PATH");
@@ -4248,10 +4361,8 @@ mod native {
         } else {
             super::installation_platform(env::consts::OS, env::consts::ARCH)
         };
-        let (platform, machine, other) = match selected {
-            super::ActionPlatform::LinuxX64 => ("linux-x64", "linux-x86_64", "macos-arm64"),
-            super::ActionPlatform::MacArm64 => ("macos-arm64", "macos-aarch64", "linux-x64"),
-            _ => return fail("Unsupported installation platform."),
+        let Some((platform, machine, other)) = super::install_targets(selected) else {
+            return fail("Unsupported installation platform.");
         };
         let programs = if super::read_registry(
             plan.bind_registered,

@@ -2756,6 +2756,317 @@ fn mise_receipt_tracks_the_installed_request_and_pins_until_publication() {
 }
 
 #[cfg(test)]
+#[test]
+fn receipt_keys_and_fixed_table_follow_the_request() {
+    let stage = tempdir().unwrap();
+    let base = stage.path();
+    let host = base.join("host");
+    let config = host.join(".config/mise/conf.d");
+    let receipt = host.join(".chrono-harness/state/tool-selection/versions.toml");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    let pins = config.join("chrono-harness.toml");
+    let fixed = base.join("CI fixed.toml");
+    let request = host.join("request.json");
+    for cmd in ["mise", "grep"] {
+        symlink(
+            env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+            base.join(cmd),
+        )
+        .unwrap();
+    }
+    let mut failures = Vec::new();
+    for (name, ignore, duplicate, expected) in [
+        ("fixture", false, false, Some("8.3.1")),
+        ("fixture", true, false, Some("1.2.3")),
+        ("a.b", false, false, Some("8.3.1")),
+        ("fixture", false, true, None),
+        ("_chrono_pins_sha256", false, false, None),
+        ("_chrono_request_sha256", false, false, None),
+    ] {
+        let tool = json!({"command":name,"repository":"example/project","selector":"v1.2.3"});
+        let tools = vec![tool; if duplicate { 2 } else { 1 }];
+        save(
+            &request,
+            &json!({"selection":"receipt","bind_registered":false,
+            "bind_receipt_inputs":true,"ignore_ci_fixed_pins":ignore,
+            "command_lines":{"fixed_table":39},"tools":tools,
+            "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}}),
+        );
+        fs::write(base.join(name), name).unwrap();
+        let digest = hex::encode(Sha256::digest(name.as_bytes()));
+        let url = format!("https://github.com/example/project/releases/download/v1.2.3/{name}");
+        let recipe = format!(
+            "[tools.\"http:{name}\"]\nversion=\"1.2.3\"\nbin=\"{name}\"\n[tools.\"http:{name}\".platforms]\nlinux-x64={{url=\"{url}-linux-x86_64\",checksum=\"sha256:{digest}\"}}\nmacos-arm64={{url=\"{url}-macos-aarch64\",checksum=\"sha256:{digest}\"}}\n"
+        );
+        fs::write(&pins, &recipe).unwrap();
+        fs::write(&fixed, recipe.replace("1.2.3", "8.3.1")).unwrap();
+        fs::write(&receipt, "previous").unwrap();
+        fs::write(base.join("calls"), "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"))
+            .args(["install-mise", "--host-root"])
+            .arg(&host)
+            .args(["--request", "request.json"])
+            .env_remove("CHRONO_TOOL_CHANNEL")
+            .env("CHRONO_CI_FIXED_PINS", &fixed)
+            .env("PATH", base)
+            .env("CHRONO_MISE_FIXTURE", base)
+            .output()
+            .unwrap();
+        let calls = fs::read_to_string(base.join("calls")).unwrap();
+        let data = fs::read_to_string(&receipt).unwrap();
+        let valid = if let Some(version) = expected {
+            let key = if name == "a.b" { "\"a.b\"" } else { name };
+            let row = format!(
+                "{key} = [\"{version}\", \"sha256:{digest}\", \"sha256:{digest}\"]\n_chrono_pins_sha256 = \"{}\"\n_chrono_request_sha256 = \"{}\"\n",
+                file_identity(&pins).unwrap().0,
+                file_identity(&request).unwrap().0
+            );
+            out.status.success()
+                && data == row
+                && toml::from_str::<toml::Table>(&data).unwrap()[name][0].as_str() == Some(version)
+                && calls.matches("[\"grep\",").count() == usize::from(!ignore)
+                && calls.contains(&format!("http:{name}@{version}"))
+        } else {
+            out.status.code() == Some(1)
+                && data == "previous"
+                && !calls.contains("\"install\"")
+                && out.stderr == format!("Conflicting receipt key: {name}\n").as_bytes()
+        };
+        if !valid {
+            failures.push((name, ignore, duplicate, out, data, calls));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn installer_selects_platform_bytes_and_stops_before_partial_publication() {
+    let stage = tempdir().unwrap();
+    let base = stage.path();
+    let host = base.join("host");
+    let config = host.join(".config/mise/conf.d");
+    let receipt = host.join(".chrono-harness/state/tool-selection/versions.toml");
+    let legacy = config.join("zz-chrono-harness-resolved.toml");
+    let pins = config.join("chrono-harness.toml");
+    let request = host.join("request.json");
+    let log = base.join("calls");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    let fixture = Path::new(env!("CARGO_BIN_EXE_distribution-transport-fixture"));
+    let (seed, _) = file_identity(fixture).unwrap();
+    for cmd in ["uname", "mise", "curl", "gh"] {
+        symlink(fixture, base.join(cmd)).unwrap();
+    }
+    let digest = |s: &str| format!("sha256:{}", hex::encode(Sha256::digest(s.as_bytes())));
+    let mut table = String::new();
+    for (name, version) in [("fixture", "1.2.3"), ("profile", "2.0.0")] {
+        let linux = digest(&format!("{name}-linux"));
+        let mac = digest(&format!("{name}-mac"));
+        let row = format!(
+            "[tools.\"http:{name}\"]\nversion=\"{version}\"\n[tools.\"http:{name}\".platforms]\nlinux-x64={{checksum=\"{linux}\"}}\nmacos-arm64={{checksum=\"{mac}\"}}\n"
+        );
+        table.push_str(&row);
+        fs::write(
+            base.join(format!("{name}.toml")),
+            row.replace(version, "VERSION"),
+        )
+        .unwrap();
+    }
+    for (system, arch, current, other, asset, os) in [
+        (
+            "Linux",
+            "x86_64",
+            "linux-x64",
+            "macos-arm64",
+            "linux-x86_64",
+            "linux",
+        ),
+        (
+            "Darwin",
+            "arm64",
+            "macos-arm64",
+            "linux-x64",
+            "macos-aarch64",
+            "mac",
+        ),
+    ] {
+        for name in ["fixture", "profile"] {
+            fs::write(base.join(name), format!("{name}-{os}")).unwrap();
+        }
+        let failed = format!("tools.\"http:profile\".platforms.{other}.checksum");
+        for case in [
+            "fixed",
+            "other-error",
+            "missing-current",
+            "pinned",
+            "overlay",
+            "seed-error",
+        ] {
+            let overlay = matches!(case, "overlay" | "seed-error");
+            let fixed = !overlay && case != "pinned";
+            let correct = (os == "linux") != (case == "seed-error");
+            let wrong = "0".repeat(64);
+            let (linux, mac) = if correct {
+                (&seed, &wrong)
+            } else {
+                (&wrong, &seed)
+            };
+            let mut plan = json!({
+                "selection":if overlay {"mise-overlay"} else {"receipt"},
+                "bind_registered":false,
+                "tools":[{"command":"fixture","repository":"example/project","selector":"v1.2.3"},
+                    {"command":"profile","repository":"example/project","selector":if case=="pinned" {"pinned"} else {"stable"}}],
+                "command_lines":{"platform":10,"version":20,"checksum":21,"other_checksum":22},
+                "resolver":{"version":"1.2.3","linux_sha256":linux,"macos_sha256":mac}
+            });
+            if case == "missing-current" {
+                plan["command_lines"] = json!({"platform":10});
+                let (first, second) = table.split_once("[tools.\"http:profile\"]").unwrap();
+                fs::write(
+                    &pins,
+                    format!(
+                        "{first}[tools.\"http:profile\"]{}",
+                        second.replace(current, "absent")
+                    ),
+                )
+                .unwrap();
+            } else {
+                fs::write(&pins, &table).unwrap();
+            }
+            save(&request, &plan);
+            fs::write(&log, "").unwrap();
+            fs::write(&receipt, "previous").unwrap();
+            fs::write(&legacy, "old overlay").unwrap();
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+            cmd.args(["install-mise", "--host-root"])
+                .arg(&host)
+                .args(["--request", "request.json"])
+                .env_remove("CHRONO_TOOL_CHANNEL")
+                .env_remove("CHRONO_CI_FIXED_PINS")
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .env("PATH", base)
+                .env("CHRONO_MISE_FIXTURE", base)
+                .env("FIXTURE_UNAME_S", system)
+                .env("FIXTURE_UNAME_M", arch);
+            if fixed {
+                cmd.env("CHRONO_CI_FIXED_PINS", &pins);
+            }
+            if matches!(case, "other-error" | "pinned" | "overlay") {
+                cmd.env("FIXTURE_FAIL_FIELD", &failed);
+            }
+            let out = cmd.output().unwrap();
+            let calls: Vec<(String, Vec<String>)> = fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let fields: Vec<_> = calls
+                .iter()
+                .filter(|(n, a)| n == "mise" && a[0] == "config")
+                .map(|(_, a)| a[4].as_str())
+                .collect();
+            if overlay || case == "pinned" {
+                let urls: Vec<_> = calls
+                    .iter()
+                    .filter(|(n, _)| n == "curl")
+                    .map(|(_, a)| a[9].split('?').next().unwrap())
+                    .collect();
+                assert_eq!(
+                    urls,
+                    [format!(
+                        "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v1.2.3/chrono-host-release-{asset}"
+                    )]
+                );
+            }
+            if matches!(case, "other-error" | "missing-current" | "seed-error") {
+                assert_eq!(
+                    out.status.code(),
+                    Some(if case == "other-error" { 13 } else { 1 }),
+                    "{case} {out:?}"
+                );
+                if case == "other-error" {
+                    assert_eq!(out.stderr, b"config read failed\n");
+                    assert_eq!(fields.last(), Some(&failed.as_str()));
+                    assert_eq!(fields.len(), 6);
+                } else if case == "missing-current" {
+                    assert_eq!(
+                        out.stderr,
+                        format!("missing checksum for http:profile on {current}\n").as_bytes()
+                    );
+                    assert!(fields.is_empty());
+                } else {
+                    assert!(String::from_utf8_lossy(&out.stderr).contains("SHA-256 mismatch"));
+                    assert!(
+                        calls
+                            .iter()
+                            .all(|(n, _)| n != "gh" && n != "chrono-host-release")
+                    );
+                }
+                assert!(
+                    calls
+                        .iter()
+                        .all(|(_, args)| args.iter().all(|s| s != "install" && s != "which"))
+                );
+                assert_eq!(fs::read(&receipt).unwrap(), b"previous");
+                assert_eq!(fs::read(&legacy).unwrap(), b"old overlay");
+                continue;
+            }
+            assert!(out.status.success(), "{case} {out:?} {calls:?}");
+            let installs: Vec<_> = calls
+                .iter()
+                .filter(|(n, a)| n == "mise" && a.get(2).is_some_and(|s| s == "install"))
+                .map(|(_, a)| &a[3..])
+                .collect();
+            assert_eq!(
+                installs,
+                vec![vec!["http:fixture@1.2.3", "http:profile@2.0.0"], vec![]]
+            );
+            let mut expected = vec![];
+            for name in ["fixture", "profile"] {
+                let key = format!("tools.\"http:{name}\"");
+                expected.push(format!("{key}.version"));
+                expected.push(format!("{key}.platforms.{current}.checksum"));
+                if !overlay && (name == "fixture" || case != "pinned") {
+                    expected.push(format!("{key}.platforms.{other}.checksum"));
+                }
+            }
+            assert_eq!(fields, expected);
+            if overlay {
+                assert_eq!(fs::read(&receipt).unwrap(), b"previous");
+                assert_eq!(fs::read_to_string(&legacy).unwrap(), table);
+            } else {
+                let data =
+                    toml::from_str::<toml::Table>(&fs::read_to_string(&receipt).unwrap()).unwrap();
+                assert_eq!(data.len(), if case == "pinned" { 1 } else { 2 });
+                for (name, version) in [("fixture", "1.2.3"), ("profile", "2.0.0")] {
+                    if name == "profile" && case == "pinned" {
+                        assert!(!data.contains_key(name));
+                        continue;
+                    }
+                    let triple = data[name]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| s.as_str().unwrap())
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        triple,
+                        [
+                            version,
+                            &digest(&format!("{name}-linux")),
+                            &digest(&format!("{name}-mac"))
+                        ]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn host_utility_fixtures(directory: &Path) {
     let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
     for name in [
