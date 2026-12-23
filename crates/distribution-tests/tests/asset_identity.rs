@@ -60,6 +60,61 @@ fn download_stops_on_success_or_terminal_error() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn signal_installation_restores_only_the_successful_prefix() {
+    use TrapEvent::{Read, Restore, Set};
+    use chrono_distribution::mise_install::install_traps;
+
+    let signals = [1, 2, 15];
+    let hup = [Read(1, Ok((!1, 0))), Set(1, Ok(()))];
+    let int = [Read(2, Ok((!2, 0))), Set(2, Ok(()))];
+    for ignore in [0, 2] {
+        let mut prefix = hup.to_vec();
+        let mut reverse = vec![Restore(1, !1)];
+        if ignore == 2 {
+            prefix.push(Read(2, Ok((!2, 1))));
+        } else {
+            prefix.extend(int);
+            reverse.insert(0, Restore(2, !2));
+        }
+        for (fail_read, fail_set, expected) in [(15, 0, Err(7)), (0, 15, Err(9)), (0, 0, Ok(()))] {
+            let mut io = SignalProbe {
+                log: vec![],
+                fail_read,
+                fail_set,
+                ignore,
+            };
+            let mut trace = prefix.clone();
+            let mut rollback = reverse.clone();
+            if fail_read == 15 {
+                trace.push(Read(15, Err(7)));
+            } else {
+                trace.push(Read(15, Ok((!15, 0))));
+                trace.push(Set(15, expected));
+            }
+            let result = install_traps(&mut io, signals, 1);
+            assert_eq!(result.as_ref().map(|_| ()).map_err(|e| *e), expected);
+            if let Ok(mut saved) = result {
+                assert_eq!(io.log, trace);
+                rollback.insert(0, Restore(15, !15));
+                restore_traps(&mut io, &mut saved);
+                assert!(saved.is_empty());
+            }
+            trace.extend(rollback);
+            assert_eq!(io.log, trace);
+        }
+    }
+    let mut io = SignalProbe {
+        log: vec![],
+        fail_read: 2,
+        fail_set: 15,
+        ignore: 1,
+    };
+    assert_eq!(install_traps(&mut io, signals, 1), Err(7));
+    assert_eq!(io.log, [Read(1, Ok((!1, 1))), Read(2, Err(7))]);
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn release_pages_use_returned_headers_and_stop_at_the_first_error() {
     use chrono_distribution::mise_install::{PageError, ReleasePages, read_pages};
     struct Source {
@@ -954,6 +1009,55 @@ fn installation_replacement_and_reuse_boundaries() {
     expect(reuse_payload(Some(0o100)));
     expect(reuse_payload(Some(0o010)));
     expect(reuse_payload(Some(0o001)));
+}
+
+#[cfg(verus_keep_ghost)]
+use policy::mise_install::{TrapEvent,TrapSystem,restore_traps};
+#[cfg(not(verus_keep_ghost))]
+use chrono_distribution::mise_install::{TrapEvent,TrapSystem,restore_traps};
+
+struct SignalProbe {
+    log: Vec<TrapEvent<i32,u8>>,
+    fail_read: i32,
+    fail_set: i32,
+    ignore: i32,
+}
+
+impl TrapSystem<i32,u8> for SignalProbe {
+    closed spec fn events(&self) -> Seq<TrapEvent<i32,u8>> { self.log@ }
+
+    fn read_action(&mut self, signal:i32) -> Result<(i32,usize),u8> {
+        let result = if signal == self.fail_read { Err(7) }
+            else { Ok((!signal,if signal == self.ignore { 1usize } else { 0usize })) };
+        self.log.push(TrapEvent::Read(signal,result));
+        result
+    }
+
+    fn set_handler(&mut self, signal:i32) -> Result<(),u8> {
+        let result = if signal == self.fail_set { Err(9) } else { Ok(()) };
+        self.log.push(TrapEvent::Set(signal,result));
+        result
+    }
+
+    fn restore_action(&mut self, signal:i32, previous:i32) -> bool {
+        self.log.push(TrapEvent::Restore(signal,previous));
+        false
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn failed_restores_do_not_skip_earlier_actions() {
+    let mut io = SignalProbe { log:Vec::new(), fail_read:0, fail_set:0, ignore:0 };
+    let mut saved = Vec::new();
+    saved.push((1,17));
+    saved.push((2,23));
+    saved.push((15,42));
+    restore_traps(&mut io,&mut saved);
+    proof { reveal_with_fuel(policy::mise_install::unwound,4); }
+    expect(saved.is_empty() && io.log.len() == 3);
+    expect(matches!(io.log[0],TrapEvent::Restore(15,42)));
+    expect(matches!(io.log[1],TrapEvent::Restore(2,23)));
+    expect(matches!(io.log[2],TrapEvent::Restore(1,17)));
 }
 
 struct RenameFailure {
