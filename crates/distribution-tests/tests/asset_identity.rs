@@ -312,13 +312,19 @@ fn manifest_checks_reject_the_first_invalid_field() {
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
 fn maintenance_respects_the_gate_and_only_counts_removals() {
-    use policy::{CleanupEntry, clear_marker, count_stage, maintain_gate, record_entry};
+    use policy::{CleanupEntry, count_stage, maintain_gate, record_entry, unlink_if};
     assert_eq!(
-        clear_marker(Ok(false), || -> Result<(), u8> { panic!("foreign owner") }),
+        unlink_if(Ok(false), || -> Result<(), u8> { panic!("foreign owner") }),
         Ok(())
     );
-    assert_eq!(clear_marker(Err(6), || panic!("unknown owner")), Err(6));
-    assert_eq!(clear_marker(Ok(true), || Err(7)), Err(7));
+    assert_eq!(unlink_if(Err(6), || panic!("unknown owner")), Err(6));
+    assert_eq!(unlink_if(Ok(true), || Err(7)), Err(7));
+    let mut removals = 0;
+    let result = unlink_if(Ok(true), || {
+        removals += 1;
+        Ok::<(), u8>(())
+    });
+    assert_eq!((result, removals), (Ok(()), 1));
     let mut inventory = Vec::new();
     assert!(record_entry(&mut inventory, 1, CleanupEntry::Marker));
     assert!(record_entry(&mut inventory, 2, CleanupEntry::Remove));
@@ -341,6 +347,26 @@ fn maintenance_respects_the_gate_and_only_counts_removals() {
     assert_eq!(count_stage(5, name, || 8, || Ok(true)), Ok(6));
     assert_eq!(count_stage(5, name, || 8, || Err(7)), Err(7));
     assert_eq!(count_stage(usize::MAX, name, || 8, || Ok(true)), Err(8));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
+fn publication_skips_inapplicable_filesystem_operations() {
+    use policy::prepare_destination;
+    let absent = || -> bool { panic!("probed an absent destination") };
+    let unexpected = || -> u8 { panic!("rejected an eligible destination") };
+    assert_eq!(
+        prepare_destination(false, absent, unexpected, || Ok(false)),
+        Ok(false)
+    );
+    assert_eq!(
+        prepare_destination(true, || false, || 17u8, || panic!("created a parent")),
+        Err(17)
+    );
+    assert_eq!(
+        prepare_destination(true, || true, unexpected, || Err(23)),
+        Err(23)
+    );
 }
 
 #[cfg(all(test, not(verus_keep_ghost)))]
@@ -821,6 +847,26 @@ fn missing_values_follow_the_complete_original_option_stream() {
         }
         Err(_) => { expect(false); }
     }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn destination_checks_preserve_the_fresh_backup_decision() {
+    use policy::prepare_destination;
+    let missing = prepare_destination(false, || false, || 7u8,
+        || -> (r: Result<bool, u8>) ensures r == Ok::<bool,u8>(true) { Ok(true) });
+    expect(matches!(missing, Ok(true)));
+    let regular = prepare_destination(true,
+        || -> (file: bool) ensures file { true }, || 7u8,
+        || -> (r: Result<bool, u8>) ensures r == Ok::<bool,u8>(false) { Ok(false) });
+    expect(matches!(regular, Ok(false)));
+    let directory = prepare_destination(true,
+        || -> (file: bool) ensures !file { false },
+        || -> (reason: u8) ensures reason == 7 { 7u8 }, || Ok(true));
+    expect(matches!(directory, Err(7)));
+    let denied = prepare_destination(true,
+        || -> (file: bool) ensures file { true }, || 7u8,
+        || -> (r: Result<bool, u8>) ensures r == Err::<bool,u8>(9) { Err(9u8) });
+    expect(matches!(denied, Err(9)));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

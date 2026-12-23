@@ -197,6 +197,38 @@ fn adoption_selects_exact_destinations_and_preserves_the_prior_lock_on_first_err
         parsed["install"],
         json!({"beta": ".chrono-harness/bin/beta"})
     );
+    for invalid in [
+        Source::Directory { path: ".".into() },
+        Source::Directory {
+            path: fixture.manifest.clone(),
+        },
+        Source::Https {
+            base_url: "http://release.example.invalid".into(),
+            curl: "fixture".into(),
+        },
+        Source::Https {
+            base_url: "https://release.example.invalid/?v=1".into(),
+            curl: "fixture".into(),
+        },
+        Source::Https {
+            base_url: "https://release.example.invalid".into(),
+            curl: String::new(),
+        },
+    ] {
+        let failure = adopt(
+            fixture.host.path(),
+            &fixture.manifest,
+            invalid,
+            &["missing".into()],
+            true,
+        );
+        assert_eq!(
+            failure.unwrap_err(),
+            "source must be an absolute directory or HTTPS base URL with explicit curl"
+        );
+        assert_eq!(fs::read(&lock).unwrap(), original);
+        assert_eq!(fs::read(&launcher).unwrap(), original_launcher);
+    }
     for (names, expected) in [
         (vec!["alpha", "alpha"], "duplicate selected member"),
         (vec!["missing"], "unknown release member: missing"),
@@ -631,6 +663,27 @@ fn pack_and_assemble_bind_real_source_and_declared_members() {
     let result = pack(&dirty);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("dirty"));
+    fs::write(repo.path().join("source"), "real input").unwrap();
+    for (scenario, reason) in [
+        ("status-error", "status unavailable"),
+        ("late-dirty", "release source changed while packaging"),
+        ("moved", "release source changed while packaging"),
+    ] {
+        fs::write(repo.path().join("scenario"), scenario).unwrap();
+        let failed = package_member("built/installer");
+        assert!(!failed.status.success());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(reason),
+            "{scenario}: {:?}",
+            failed.stderr
+        );
+        assert!(!checked_output.exists());
+        let observed = repo.path().join("tree-read");
+        assert_eq!(observed.exists(), scenario != "status-error");
+        if observed.exists() {
+            fs::remove_file(observed).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -847,6 +900,15 @@ fn assembly_promotion_preserves_input_bytes_and_requires_the_exact_input_version
         if mutation == "none" {
             let report = result.unwrap();
             assert_eq!(report["version"], "v0.1.0");
+            for (field, file) in [("manifest", "release.json"), ("bootstrap", "install.sh")] {
+                let bytes = fs::read(target.join(file)).unwrap();
+                assert_eq!(
+                    report[field],
+                    json!({
+                        "file": file, "size": bytes.len(), "sha256": hex::encode(Sha256::digest(&bytes))
+                    })
+                );
+            }
             let promoted: Value =
                 serde_json::from_slice(&fs::read(target.join("release.json")).unwrap()).unwrap();
             let input: Value = serde_json::from_slice(&original).unwrap();
@@ -994,6 +1056,63 @@ fn pinned_host_shell_rejects_lock_drift_and_bad_arguments() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("integrity mismatch"));
     assert!(!f.binary("alpha").exists());
+}
+
+#[test]
+fn release_handoff_distinguishes_bootstrap_from_publication_errors() {
+    let f = Fixture::new();
+    let stage = tempdir().unwrap();
+    let (digest, size) = file_identity(&f.manifest).unwrap();
+    let mut args = vec![
+        f.host.path().display().to_string(),
+        stage.path().display().to_string(),
+        "directory".into(),
+        f.release.path().display().to_string(),
+        String::new(),
+        digest,
+        size.to_string(),
+        "false".into(),
+        "alpha beta".into(),
+        "missing".into(),
+    ];
+    let rejected = |args: &[String]| {
+        let result = chrono_distribution::launch_release(args, |_| panic!("published after error"));
+        assert!(
+            !f.host
+                .path()
+                .join(".chrono-harness/distribution.json")
+                .exists()
+        );
+        result.unwrap_err()
+    };
+    assert_eq!(
+        rejected(&args[..8]),
+        (
+            1,
+            Some("E_DISTRIBUTION_BOOTSTRAP: invalid release handoff".into())
+        )
+    );
+    args[2] = "other".into();
+    assert_eq!(
+        rejected(&args),
+        (
+            1,
+            Some("E_DISTRIBUTION_BOOTSTRAP: invalid release source".into())
+        )
+    );
+    assert!(!stage.path().join("release.json").exists());
+    args[2] = "directory".into();
+    assert_eq!(
+        rejected(&args),
+        (
+            1,
+            Some("E_DISTRIBUTION: unknown release member: missing".into())
+        )
+    );
+    assert_eq!(
+        fs::read(stage.path().join("release.json")).unwrap(),
+        fs::read(&f.manifest).unwrap()
+    );
 }
 
 #[test]

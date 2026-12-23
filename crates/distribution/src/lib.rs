@@ -893,15 +893,19 @@ mod native {
     }
 
     impl staging::InstallPublication<PathBuf, String> for InstallPublication<'_> {
-        // verus-boundary edd73b51f0de30e5955005571a8df0484898c824774fdecca1b9446cf0f32e8f Check destination filesystem type, create its parent and report presence to publish_install.
+        // verus-boundary 3a758b58e867132d2b33fc0fdc2ab93d261aa5cbc081c78a9d01e2d08aac4491 Supply path observations and parent creation to prepare_destination before publish_install decides whether to save a backup.
         fn prepare(&mut self, index: usize) -> Result<(PathBuf, bool)> {
             let relative = &self.entries[index].1;
             let to = member_path(self.root, relative)?;
-            asset_identity::require(!(to.exists() && !to.is_file()), || {
-                format!("destination is not a file: {relative}")
-            })?;
-            fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
-            let present = to.exists();
+            let present = asset_identity::prepare_destination(
+                to.exists(),
+                || to.is_file(),
+                || format!("destination is not a file: {relative}"),
+                || {
+                    fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
+                    Ok(to.exists())
+                },
+            )?;
             Ok((to, present))
         }
 
@@ -917,12 +921,11 @@ mod native {
             fs::rename(&self.entries[index].0, to).map_err(|e| e.to_string())
         }
 
-        // verus-boundary 55c73dff07fdeb5a545a112829595c4c3915d5543e3a3e29956dc032a8c0f303 Remove a present destination at the rollback step selected by reverse_entry.
+        // verus-boundary 0789e2531fcf1b483a722479d9ac02de585315e0c769e6d4cefd83913e2fc64a Supply the observed path presence and remove_file result to unlink_if during reverse_entry.
         fn clear(&mut self, _: usize, to: &PathBuf) -> Result<()> {
-            if to.exists() {
-                fs::remove_file(to).map_err(|e| format!("{}: {e}", to.display()))?;
-            }
-            Ok(())
+            asset_identity::unlink_if(Ok(to.exists()), || {
+                fs::remove_file(to).map_err(|e| format!("{}: {e}", to.display()))
+            })
         }
 
         // verus-boundary 33a9145059502ba93b7d541fb33f652c3be3d9736c2a08b649b3debf395ce06a Restore a saved path by rename, including both paths in any restoration error.
