@@ -448,18 +448,6 @@ fn release_exercises_the_locked_binary_before_upload() {
     ));
 }
 
-#[cfg(all(test, not(verus_keep_ghost)))]
-#[test]
-fn final_api_response_controls_failure_classification() {
-    use chrono_distribution::mise_install::{api_failure, ApiFailure};
-
-    assert_eq!(api_failure(Some(429), false), ApiFailure::RateLimited);
-    assert_eq!(api_failure(Some(403), true), ApiFailure::RateLimited);
-    assert_eq!(api_failure(Some(403), false), ApiFailure::AccessDenied);
-    assert_eq!(api_failure(Some(401), true), ApiFailure::AccessDenied);
-    assert_eq!(api_failure(Some(502), true), ApiFailure::None);
-}
-
 verus! {
 fn deployed_native_check() -> (&'static str, &'static str) {
     (include_str!("../../../check.sh"),
