@@ -3014,13 +3014,28 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(no_line.stderr, plain.as_bytes());
     fs::write(&request, previous).unwrap();
 
-    // A loop in the isolated command path is a different launch error.
+    // PATH lookup can skip a cyclic link or report the loop directly.
+    // Observe the same isolated launch independently of the installer.
     symlink("mise", empty.join("mise")).unwrap();
+    let launch = Command::new("mise")
+        .args(["settings", "get", "disable_tools"])
+        .env("PATH", &empty)
+        .current_dir(&root)
+        .output()
+        .unwrap_err();
     let cycle = cmd.output().unwrap();
-    assert_eq!(cycle.status.code(), Some(1));
     assert!(cycle.stdout.is_empty());
-    let error = std::io::Error::from_raw_os_error(libc::ELOOP);
-    assert_eq!(cycle.stderr, format!("{error}\n").as_bytes());
+    match launch.raw_os_error() {
+        Some(libc::ENOENT) => {
+            assert_eq!(cycle.status.code(), Some(127));
+            assert_eq!(cycle.stderr, expected.as_bytes());
+        }
+        Some(libc::ELOOP) => {
+            assert_eq!(cycle.status.code(), Some(1));
+            assert_eq!(cycle.stderr, format!("{launch}\n").as_bytes());
+        }
+        _ => panic!("unexpected cyclic lookup failure: {launch}"),
+    }
     assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
     fs::remove_file(empty.join("mise")).unwrap();
     fs::write(empty.join("mise"), b"not executable").unwrap();
