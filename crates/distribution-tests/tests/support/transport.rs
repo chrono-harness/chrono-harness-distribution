@@ -171,11 +171,11 @@ fn main() {
     }
     let output = Path::new(&args[14]);
     let stage = output.parent().unwrap();
-    if let Some(log) = env::var_os("CHRONO_FIXTURE_LEASE_LOG")
-        && stage
+    if let Some(log) = env::var_os("CHRONO_FIXTURE_LEASE_LOG").filter(|_| {
+        stage
             .parent()
             .is_some_and(|dir| dir.ends_with(".chrono-harness/distribution-work"))
-    {
+    }) {
         use std::os::unix::fs::MetadataExt;
         let expected = fs::metadata(stage).unwrap();
         // The parent holds a reader too. Observe this child's descriptors before opening the stage.
