@@ -612,6 +612,42 @@ pub fn digest_matches(actual:&str, expected:&str) -> (ok:bool)
     ensures ok == (actual@ == expected@),
 { actual == expected }
 
+/// Preserve the inherited byte lists, including any separators inside them.
+/// The legacy overlay is always ignored. A live overlay still reads selected.
+fn mise_paths(mut ignored:Vec<u8>, mut trusted:Vec<u8>, mut legacy:Vec<u8>,
+    mut selected:Vec<u8>, mut work:Vec<u8>, overlay:bool) -> (paths:(Vec<u8>,Vec<u8>))
+    ensures
+        paths.0@ == (if ignored@.len() == 0 { seq![] } else { ignored@.push(b':') })
+            + legacy@ + (if overlay { seq![] } else { seq![b':'] + selected@ }),
+        paths.1@ == if trusted@.len() == 0 { work@ } else { work@.push(b':') + trusted@ },
+{
+    if !ignored.is_empty() { ignored.push(b':'); }
+    ignored.append(&mut legacy);
+    if !overlay {
+        ignored.push(b':');
+        ignored.append(&mut selected);
+    }
+    if !trusted.is_empty() {
+        work.push(b':');
+        work.append(&mut trusted);
+    }
+    (ignored,work)
+}
+
+/// A direct installer mise call always uses its own paths. Other children
+/// inherit the caller's environment until the host exports the version recipe.
+fn child_paths<'a,T>(direct:bool, exported:bool, ignored:&'a T, trusted:&'a T)
+    -> (paths:Option<[(&'static str,&'a T);2]>)
+    ensures if direct || exported {
+        paths matches Some(p) && p[0].0@ == "MISE_IGNORED_CONFIG_PATHS"@ && p[0].1 == ignored
+            && p[1].0@ == "MISE_TRUSTED_CONFIG_PATHS"@ && p[1].1 == trusted
+    } else { paths.is_none() },
+{
+    if direct || exported {
+        Some([("MISE_IGNORED_CONFIG_PATHS",ignored), ("MISE_TRUSTED_CONFIG_PATHS",trusted)])
+    } else { None }
+}
+
 /// Route a declared command through its original invocation, preserving the result.
 pub fn command_path<T,U,A,B>(declared:bool, input:U, host:A, direct:B) -> (out:T)
     where A: FnOnce(U) -> T, B: FnOnce(U) -> T,
@@ -1807,7 +1843,7 @@ mod native {
     }
 
     impl super::ReleasePages<PathBuf, Failure> for HostPages<'_, '_> {
-        // verus-boundary 14372526714f4bf9b25e2ebb6ddeea9f3f86d78370d706fbbc738c2915310518 Invoke curl for the requested page and decode header fields for response_line and page_failure on error.
+        // verus-boundary b9e2b914c4d97f9a55517b176567d116e3efc40fcbb7bfa38f4bdecf3043dc5b Invoke curl for the requested page and decode header fields for response_line and page_failure on error.
         fn fetch(&mut self, page: u64) -> Result<PathBuf> {
             use std::io::Seek;
             let repository = self.repository;
@@ -1840,7 +1876,7 @@ mod native {
                 .arg(format!(
                     "https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"
                 ));
-            self.installer.export_to(&mut curl);
+            self.installer.export_to(&mut curl, false);
             if let Err(error) = report_error(
                 shell_input(
                     &self.installer.root,
@@ -1890,13 +1926,11 @@ mod native {
     }
 
     impl Installer<'_> {
-        // verus-boundary 44d9e356f794f6027667300bbfda61c317e723e4ae42032487761fd57e7fea39 Construct the mise process with the host root, ignored and trusted configuration paths.
+        // verus-boundary 22ca1f37c12928d526cf9bddde0eb3a7057a56aeb2a533fe964b6d44ed7f80ce Set the working directory and request the two direct mise bindings through export_to.
         fn mise(&self) -> Command {
             let mut command = Command::new("mise");
-            command
-                .current_dir(&self.root)
-                .env("MISE_IGNORED_CONFIG_PATHS", &self.ignored)
-                .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
+            command.current_dir(&self.root);
+            self.export_to(&mut command, true);
             command
         }
         // verus-boundary 6b2b04de6a451cb6aadbed3385cb19db22e0bdfb1c335392bdc7a3104030eb95 Bind the selected settings call to command_path and return the actual captured bytes.
@@ -1927,7 +1961,7 @@ mod native {
             Ok(())
         }
 
-        // verus-boundary bf8ab09e6f1c8d8ae593b540319e2a4b37679327dd101cc42e22a2b8b7ce3061 Attach the source location selected by declared_site to the observed command's stream handles.
+        // verus-boundary e7961f35b064a0a7f266a71db2473f0fcce354645c5b163b817ec3992b8bf4dc Attach the source location selected by declared_site to the observed command's stream handles.
         fn shell_step(
             &self,
             step: &str,
@@ -1939,7 +1973,7 @@ mod native {
                 .channel_definition
                 .as_deref()
                 .filter(|_| super::declared_site(step));
-            self.export_to(command);
+            self.export_to(command, false);
             shell_input(
                 &self.root,
                 command,
@@ -1950,12 +1984,15 @@ mod native {
             )
         }
 
-        // verus-boundary e1985c170d8ff7bedeb15a43997ef232bd082ce779fb0c4980dc3c64abbd11ad Populate the child process environment with the host's exported mise paths.
-        fn export_to(&self, command: &mut Command) {
-            if self.environment_exported {
-                command
-                    .env("MISE_IGNORED_CONFIG_PATHS", &self.ignored)
-                    .env("MISE_TRUSTED_CONFIG_PATHS", &self.trusted);
+        // verus-boundary 5c938cff3269d241fcc323f51764290653297153cb3bed13c8b5328c73b98e7f Apply only the variable names and byte strings selected by child_paths.
+        fn export_to(&self, command: &mut Command, direct_mise: bool) {
+            if let Some(paths) = super::child_paths(
+                direct_mise,
+                self.environment_exported,
+                &self.ignored,
+                &self.trusted,
+            ) {
+                command.envs(paths);
             }
         }
 
@@ -1968,7 +2005,7 @@ mod native {
                 |cmd| checked(cmd, capture),
             )
         }
-        // verus-boundary 82cb03d4654eebed113f69adf875592c91f75219ed05fc8eb8c4710360f87c44 Bind the observed file and PATH to native or shell hashing using command_path. digest_matches checks the result.
+        // verus-boundary 8471c839dcfa64d181447fc0a615c326343f187ecc77cd42358b5d6dcf40eae8 Bind the observed file and PATH to native or shell hashing using command_path. digest_matches checks the result.
         fn verify_file(&self, path: &Path, expected: &str) -> Result<()> {
             super::command_path(
                 self.plan.observes_command("digest_shasum"),
@@ -1993,7 +2030,7 @@ mod native {
                             (cmd, "digest_shasum")
                         },
                     );
-                    self.export_to(&mut command);
+                    self.export_to(&mut command, false);
                     let bytes = checked_output(shell_input(
                         &self.root,
                         &mut command,
@@ -2050,7 +2087,7 @@ mod native {
                 super::PageError::Overflow => "Release page count overflow".to_owned().into(),
             })
         }
-        // verus-boundary 97b61822dd543b60649bc655cb5c9a5322fb68cc6d541143e130fa702f9fab3b Download and verify the seed, obtain pages per page_source and invoke the resolver with resolver_flag.
+        // verus-boundary 3cb0257dc04fb4b854b8153aa0ab36966f319b102eee11cfa53f29fb2f1cf15b Download and verify the seed, obtain pages per page_source and invoke the resolver with resolver_flag.
         fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {
             if self.downloads.is_none() {
                 let supplied = env::temp_dir().canonicalize()?;
@@ -2160,7 +2197,7 @@ mod native {
                 // Keep its partial output visible until the installer's existing trap cleans up.
                 let intermediate = self.work.path().join("release.toml");
                 let plain = fs::File::create(&intermediate)?;
-                self.export_to(&mut command);
+                self.export_to(&mut command, false);
                 checked_output(shell_io(
                     &self.root,
                     &mut command,
@@ -2174,7 +2211,7 @@ mod native {
                 let expression = format!(r#"s|", checksum = |?request={directory}", checksum = |"#);
                 let mut sed = Command::new("sed");
                 sed.arg(expression).arg(&intermediate);
-                self.export_to(&mut sed);
+                self.export_to(&mut sed, false);
                 checked_output(shell_io(
                     &self.root,
                     &mut sed,
@@ -2192,7 +2229,7 @@ mod native {
             }
             Ok(())
         }
-        // verus-boundary 23cca83f637ba45c2e70b94097b0dc5d44b628f1b17f25d71345b816ad667c44 Read host files and mise output and emit recipe and receipt data for recipe, may_reuse_exact, receipt_line and selected_checksums.
+        // verus-boundary 69f3161012f10bb29e5c626c6b5fd2e29b75077bed48a121b771e086e67275d4 Read host files and mise output and emit recipe and receipt data for recipe, may_reuse_exact, receipt_line and selected_checksums.
         fn resolve(&mut self) -> Result<()> {
             let fixed = if super::accepts_ci_pins(
                 self.plan.selection == Selection::Receipt,
@@ -2243,8 +2280,7 @@ mod native {
                 self.config_dir.join("chrono-harness.toml")
             };
             let local = std::cell::OnceCell::new();
-            let shell_files = self.plan.command_lines.contains_key("version");
-            let mut checksums = if shell_files {
+            let mut checksums = if self.environment_exported {
                 Some(fs::File::create(self.work.path().join("checksums"))?)
             } else {
                 None
@@ -2368,7 +2404,7 @@ mod native {
                         "{} = [\"{version}\", \"{linux}\", \"{mac}\"]\n",
                         tool.command
                     );
-                    if shell_files {
+                    if self.environment_exported {
                         fs::OpenOptions::new()
                             .create(true)
                             .append(true)
@@ -3131,7 +3167,7 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary b678c0d24a6a935a1769c29eddf8ab2566d394a77106074e7592a253b76bb73f Read the request, platform and startup files for install_request and read_registry. Set up scratch directories and traps around run_transaction.
+    // verus-boundary 833456d4701a7722bc176d9c76bfe245b6da2b7ba0bbb9e328da362dad38a6b4 Read the request, platform and startup files for install_request and read_registry. Supply Unix paths to mise_paths and set up scratch directories and traps around run_transaction.
     pub fn run(args: &[String]) -> Result<()> {
         let Some(request) = super::install_request(args) else {
             return fail("expected install-mise --host-root ROOT --request PATH");
@@ -3211,24 +3247,25 @@ mod native {
         };
         let work = ScratchDirectory::create(&root, &plan, &config_dir, ".chrono-install.", "work")?;
         let manifest = work.path().join("mise.toml");
-        let mut ignored = env::var_os("MISE_IGNORED_CONFIG_PATHS").unwrap_or_default();
-        for name in [
-            "zz-chrono-harness-resolved.toml",
-            "selected-chrono-harness.toml",
-        ] {
-            if name == "selected-chrono-harness.toml" && plan.selection == Selection::MiseOverlay {
-                continue;
-            }
-            if !ignored.is_empty() {
-                ignored.push(":");
-            }
-            ignored.push(config_dir.join(name));
-        }
-        let mut trusted = work.path().as_os_str().to_owned();
-        if let Some(other) = env::var_os("MISE_TRUSTED_CONFIG_PATHS").filter(|p| !p.is_empty()) {
-            trusted.push(":");
-            trusted.push(other);
-        }
+        use std::os::unix::ffi::OsStringExt;
+        let (ignored, trusted) = super::mise_paths(
+            env::var_os("MISE_IGNORED_CONFIG_PATHS")
+                .unwrap_or_default()
+                .into_vec(),
+            env::var_os("MISE_TRUSTED_CONFIG_PATHS")
+                .unwrap_or_default()
+                .into_vec(),
+            config_dir
+                .join("zz-chrono-harness-resolved.toml")
+                .into_os_string()
+                .into_vec(),
+            config_dir
+                .join("selected-chrono-harness.toml")
+                .into_os_string()
+                .into_vec(),
+            work.path().as_os_str().to_owned().into_vec(),
+            plan.selection == Selection::MiseOverlay,
+        );
         let mut installer = Installer {
             root,
             plan: &plan,
@@ -3240,8 +3277,8 @@ mod native {
             other,
             channel,
             config_dir,
-            ignored,
-            trusted,
+            ignored: OsString::from_vec(ignored),
+            trusted: OsString::from_vec(trusted),
             environment_exported: false,
             manifest,
             receipt: String::new(),

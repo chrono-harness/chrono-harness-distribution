@@ -3247,6 +3247,131 @@ fn copier_work_directory_and_settings_failures_keep_the_original_receipt() {
 }
 
 #[test]
+fn mise_paths_follow_the_command_and_the_export_point() {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = tempdir().unwrap();
+    let host = temp.path().join("host");
+    let config = host.join(".config/mise/conf.d");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(host.join(".chrono-harness")).unwrap();
+    let host = host.canonicalize().unwrap();
+    let config = config.canonicalize().unwrap();
+    let stage = shell_tools(temp.path());
+    for name in ["mktemp", "mise", "rm"] {
+        symlink(
+            env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+            stage.join(name),
+        )
+        .unwrap();
+    }
+    let calls = temp.path().join("calls");
+    let a = Some(b"a:\xff".as_slice());
+    let b = Some(b"b:\xfe".as_slice());
+    let empty = Some(b"".as_slice());
+    for (mode, settings, version, old, prior) in [
+        ("receipt", false, false, a, b),
+        ("receipt", true, true, b, a),
+        ("mise-overlay", true, false, None, empty),
+        ("mise-overlay", false, true, empty, None),
+    ] {
+        let mut request = json!({
+            "selection":mode, "bind_registered":false,
+            "command_lines":{"work":33, "cleanup_work":36},
+            "tools":[{"command":"fixture","repository":"example/project","selector":"pinned"}],
+            "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+        });
+        if settings {
+            request["mise_settings_line"] = json!(43);
+        }
+        if version {
+            request["command_lines"]["version"] = json!(100);
+        }
+        save(&host.join("request.json"), &request);
+        fs::write(&calls, "").unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+        cmd.args(["install-mise", "--host-root"])
+            .arg(&host)
+            .args(["--request", "request.json"])
+            .env_clear()
+            .env("PATH", &stage)
+            .env("CHRONO_MISE_FIXTURE", temp.path())
+            .env("FIXTURE_MISE_PATHS", "1")
+            .env("FIXTURE_DISABLED", r#"["http:fixture"]"#);
+        for (key, input) in [
+            ("MISE_IGNORED_CONFIG_PATHS", old),
+            ("MISE_TRUSTED_CONFIG_PATHS", prior),
+        ] {
+            if let Some(bytes) = input {
+                cmd.env(key, std::ffi::OsStr::from_bytes(bytes));
+            }
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        let log: Vec<Value> = fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        assert_eq!(log.len(), 4, "{log:?}");
+        let work = Path::new(log[2][1][1].as_str().unwrap());
+        assert_eq!(work.parent(), Some(config.as_path()));
+        let inherited = json!([old, prior]);
+        let legacy = config.join("zz-chrono-harness-resolved.toml");
+        let selected = config.join("selected-chrono-harness.toml");
+        let ignored = [
+            old,
+            Some(legacy.as_os_str().as_bytes()),
+            (mode == "receipt").then_some(selected.as_os_str().as_bytes()),
+        ];
+        let trusted = [Some(work.as_os_str().as_bytes()), prior];
+        let paths = |list: &[Option<&[u8]>]| {
+            list.iter()
+                .copied()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(&b':')
+        };
+        let local = json!([paths(&ignored), paths(&trusted)]);
+        assert_eq!(
+            log[0],
+            json!([
+                "mktemp",
+                ["-d", config.join(".chrono-install.XXXXXXXX")],
+                host,
+                inherited
+            ])
+        );
+        assert_eq!(
+            log[1],
+            json!([
+                "mise",
+                ["settings", "get", "disable_tools"],
+                host,
+                if settings { &inherited } else { &local }
+            ])
+        );
+        assert_eq!(
+            log[2],
+            json!(["mise", ["-C", work, "install"], host, local])
+        );
+        assert_eq!(
+            log[3],
+            json!([
+                "rm",
+                ["-rf", "--", work],
+                host,
+                if version { &local } else { &inherited }
+            ])
+        );
+        assert!(!work.exists());
+    }
+}
+
+#[test]
 fn copier_recipe_queries_and_checksum_file_use_the_registered_shell_commands() {
     let temp = tempdir().unwrap();
     let host = temp.path().join("host");
