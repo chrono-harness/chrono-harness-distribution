@@ -2775,6 +2775,115 @@ fn host_utility_fixtures(directory: &Path) {
 
 #[cfg(test)]
 #[test]
+fn dynamic_pages_are_scoped_to_the_full_repository() {
+    let stage = tempdir().unwrap();
+    let base = stage.path();
+    let host = base.join("host");
+    let receipt = host.join(".chrono-harness/state/tool-selection/versions.toml");
+    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    fs::create_dir_all(host.join(".config/mise/conf.d")).unwrap();
+    let fixture = Path::new(env!("CARGO_BIN_EXE_distribution-transport-fixture"));
+    let (seed, _) = file_identity(fixture).unwrap();
+    host_utility_fixtures(base);
+    for name in ["curl", "mise"] {
+        symlink(fixture, base.join(name)).unwrap();
+    }
+    for name in ["fixture", "profile"] {
+        fs::write(base.join(name), name).unwrap();
+        let digest = hex::encode(Sha256::digest(name.as_bytes()));
+        fs::write(base.join(format!("{name}.toml")),format!("[tools.\"http:{name}\"]\nversion=\"VERSION\"\n[tools.\"http:{name}\".platforms]\nlinux-x64={{checksum=\"sha256:{digest}\"}}\nmacos-arm64={{checksum=\"sha256:{digest}\"}}\n")).unwrap();
+    }
+    let mut outcomes = Vec::new();
+    for mode in ["receipt", "host-receipt"] {
+        let calls = base.join("calls");
+        fs::write(&calls, "").unwrap();
+        fs::write(&receipt, b"old receipt").unwrap();
+        save(
+            &host.join("request.json"),
+            &json!({"selection":mode,"bind_registered":false,"tools":[
+            {"command":"fixture","repository":"example/project","selector":"v1.2.3"},
+            {"command":"profile","repository":"other/project","selector":"preview"}],
+            "resolver":{"version":"1.2.3","linux_sha256":seed,"macos_sha256":seed}}),
+        );
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+        cmd.args(["install-mise", "--host-root"])
+            .arg(&host)
+            .args(["--request", "request.json"])
+            .env_clear()
+            .env("PATH", base)
+            .env("CHRONO_MISE_FIXTURE", base);
+        let result = cmd.output().unwrap();
+        let log: Vec<(String, Vec<String>)> = fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let requests = log
+            .iter()
+            .filter_map(|(_, args)| {
+                if args.get(1).is_some_and(|k| k == "--download-pages") {
+                    Some(args[2].clone())
+                } else {
+                    args.last()?
+                        .strip_prefix("https://api.github.com/repos/")?
+                        .split_once("/releases?")
+                        .map(|(repo, _)| repo.to_owned())
+                }
+            })
+            .collect::<Vec<_>>();
+        let expected = if mode == "receipt" {
+            vec!["example/project", "other/project"]
+        } else {
+            vec![
+                "example/project",
+                "example/project",
+                "other/project",
+                "other/project",
+            ]
+        };
+        if result.status.success() {
+            assert!(result.stderr.is_empty());
+            assert_eq!(requests, expected);
+            let selection = fs::read_to_string(&receipt).unwrap();
+            assert!(
+                selection.contains("fixture = [\"1.2.3\"")
+                    && selection.contains("profile = [\"2.1.0-alpha.1\"")
+            );
+        } else {
+            assert_eq!(fs::read(&receipt).unwrap(), b"old receipt");
+        }
+        outcomes.push((mode, result, requests));
+        fs::write(&calls, "").unwrap();
+        fs::write(&receipt, b"previous").unwrap();
+        let denied = cmd.env("FIXTURE_OTHER_FAIL", "1").output().unwrap();
+        assert_eq!(denied.status.code(), Some(22), "{denied:?}");
+        assert_eq!(fs::read(&receipt).unwrap(), b"previous");
+        let trace: Vec<(String, Vec<String>)> = fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|(_, args)| args.iter().any(|a| a == "--fresh-mise-tool"))
+                .count(),
+            1
+        );
+        assert!(
+            trace
+                .iter()
+                .all(|(cmd, args)| cmd != "mise" || !args.iter().any(|a| a == "install"))
+        );
+    }
+    assert!(
+        outcomes.iter().all(|(_, out, _)| out.status.success()),
+        "{outcomes:?}"
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     let stage = tempdir().unwrap();
     let root = stage.path().join("host with spaces");
@@ -3317,6 +3426,23 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
     assert!(String::from_utf8_lossy(&stderr).contains("sed:"));
     assert_eq!(fs::read(&receipt).unwrap(), prior);
     symlink(model, stage.path().join("sed")).unwrap();
+    let (calls, _) = run(
+        &[
+            ("CHRONO_TOOL_CHANNEL", "v9.9.9"),
+            ("FIXTURE_SED_ERROR", "1"),
+        ],
+        2,
+    );
+    assert!(calls.iter().all(|(name, _)| name != "sed"));
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    let (calls, stderr) = run(&[("FIXTURE_BAD_SEED", "1"), ("FIXTURE_LOGIN", "bad")], 1);
+    assert!(String::from_utf8_lossy(&stderr).contains("SHA-256 mismatch"));
+    assert!(
+        calls
+            .iter()
+            .all(|(name, _)| name != "gh" && name != "chrono-host-release")
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
     let (calls, stderr) = run(&[("FIXTURE_SED_ERROR", "1")], 23);
     assert_eq!(stderr, b"sed fixture failed\n");
     assert!(calls.iter().any(|(name, _)| name == "sed"));

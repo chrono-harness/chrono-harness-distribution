@@ -653,6 +653,92 @@ pub fn collect_fixed_table(disabled: bool, overridden:bool, declared: bool) -> (
 
 pub enum PageSource { Cached, Host, Resolver }
 
+/// Neither validated component can contain '@' or a path separator.
+/// Reuse is scoped to this owner and repository within one installation.
+pub fn page_directory(owner:&str,repo:&str) -> (key:Option<String>)
+    ensures key.is_some() == (spec_component_name(owner.spec_bytes())
+            && spec_component_name(repo.spec_bytes())),
+        key matches Some(text) ==> text@ == owner@ + "@"@ + repo@,
+{
+    if !component_name(owner.as_bytes()) || !component_name(repo.as_bytes()) {
+        return None;
+    }
+    let mut text=owner.to_string();
+    text.push_str("@");
+    text.push_str(repo);
+    Some(text)
+}
+
+/// Only a verified resolver can reach login and permission setup.
+pub fn prepare_seed<T,E,D,V,L,M>(download:D, verify:V, login:L, mode:M) -> (out:Result<T,E>)
+    where D:FnOnce()->Result<(),E>, V:FnOnce()->Result<(),E>,
+        L:FnOnce()->Result<T,E>, M:FnOnce()->Result<(),E>,
+    requires download.requires(()), verify.requires(()), login.requires(()), mode.requires(()),
+    ensures match out {
+        Ok(t) => download.ensures((),Ok(())) && verify.ensures((),Ok(()))
+            && login.ensures((),Ok(t)) && mode.ensures((),Ok(())),
+        Err(e) => download.ensures((),Err(e)) || (download.ensures((),Ok(()))
+            && (verify.ensures((),Err(e)) || (verify.ensures((),Ok(()))
+                && (login.ensures((),Err(e)) || (mode.ensures((),Err(e))
+                    && exists|t:T| #[trigger] login.ensures((),Ok(t))))))),
+    },
+{
+    download()?;
+    verify()?;
+    let token=login()?;
+    assert(login.ensures((),Ok(token)));
+    mode()?;
+    Ok(token)
+}
+
+/// Keep the first download failure and never read partial page data.
+pub fn page_inputs<T,E,H,R,I>(cached:bool, observed:bool, host:H, resolver:R, inputs:I)
+    -> (out:Result<T,E>)
+    where H:FnOnce()->Result<(),E>, R:FnOnce()->Result<(),E>, I:FnOnce()->Result<T,E>,
+    requires host.requires(()), resolver.requires(()), inputs.requires(()),
+    ensures if cached { inputs.ensures((),out) } else if observed {
+        (out matches Err(e) && host.ensures((),Err(e)))
+            || (host.ensures((),Ok(())) && inputs.ensures((),out))
+    } else {
+        (out matches Err(e) && resolver.ensures((),Err(e)))
+            || (resolver.ensures((),Ok(())) && inputs.ensures((),out))
+    },
+{
+    match page_source(cached,observed) {
+        PageSource::Cached => (),
+        PageSource::Host => host()?,
+        PageSource::Resolver => resolver()?,
+    }
+    inputs()
+}
+
+/// Only the selected resolver's complete output may reach its append step.
+pub fn write_recipe<C,P,T,E,R,S,F,A>(refresh:bool, command:C, plain:R, sed:S, fresh:F, append:A)
+    -> (out:Result<(),E>)
+    where R:FnOnce(C)->Result<P,E>, S:FnOnce(P)->Result<(),E>,
+        F:FnOnce(C)->Result<T,E>, A:FnOnce(T)->Result<(),E>,
+    requires plain.requires((command,)), fresh.requires((command,)),
+        forall|p:P| #[trigger] plain.ensures((command,),Ok(p)) ==> sed.requires((p,)),
+        forall|t:T| #[trigger] fresh.ensures((command,),Ok(t)) ==> append.requires((t,)),
+    ensures if refresh {
+        (out matches Err(e) && plain.ensures((command,),Err(e)))
+        || exists|p:P| #[trigger] plain.ensures((command,),Ok(p)) && sed.ensures((p,),out)
+    } else {
+        (out matches Err(e) && fresh.ensures((command,),Err(e)))
+        || exists|t:T| #[trigger] fresh.ensures((command,),Ok(t)) && append.ensures((t,),out)
+    },
+{
+    if refresh {
+        let p = plain(command)?;
+        assert(plain.ensures((command,),Ok(p)));
+        sed(p)
+    } else {
+        let t = fresh(command)?;
+        assert(fresh.ensures((command,),Ok(t)));
+        append(t)
+    }
+}
+
 /// A proxy or interim response can precede the final response. Every new
 /// status line starts a fresh quota observation, even if its code is missing.
 fn response_line<'a>(prior: (Option<&'a str>, bool), status: Option<Option<&'a str>>,
@@ -3004,7 +3090,7 @@ mod native {
                 super::PageError::Overflow => "Release page count overflow".to_owned().into(),
             })
         }
-        // verus-boundary 3cb0257dc04fb4b854b8153aa0ab36966f319b102eee11cfa53f29fb2f1cf15b Download and verify the seed, obtain pages per page_source and invoke the resolver with resolver_flag.
+        // verus-boundary a4603887d3063d634a9f43a732aa1787998705af02984c7b6a25833625161b4e Supply private scratch, filesystem observations and process calls to prepare_seed, page_directory, page_inputs and write_recipe. Sort page paths and attach resolver_flag to the command.
         fn dynamic(&mut self, tool: &Tool, selector: &str) -> Result<()> {
             if self.downloads.is_none() {
                 let supplied = env::temp_dir().canonicalize()?;
@@ -3028,58 +3114,65 @@ mod native {
                     "https://github.com/chrono-harness/chrono-harness-host-release/releases/download/v{}/chrono-host-release-{}?request={directory}",
                     resolver.version, self.machine
                 );
-                self.external(
-                    "download_seed",
-                    Command::new("curl")
-                        .current_dir(&self.root)
-                        .args([
-                            "--disable",
-                            "--proto",
-                            "=https",
-                            "--proto-redir",
-                            "=https",
-                            "--fail",
-                            "--silent",
-                            "--show-error",
-                            "--location",
-                        ])
-                        .arg(url)
-                        .arg("-o")
-                        .arg(&executable),
-                    false,
-                )?;
                 let digest = if self.platform == "linux-x64" {
                     &resolver.linux_sha256
                 } else {
                     &resolver.macos_sha256
                 };
-                self.verify_file(&executable, digest)?;
-                // Resolve once after verifying the selector, only for dynamic installs.
-                self.token = github_token()?;
-                use std::os::unix::fs::PermissionsExt;
-                if self.plan.observes_command("executable") {
-                    self.file_command(
-                        "executable",
-                        Command::new("chmod").arg("700").arg(&executable),
-                    )?;
-                } else {
-                    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-                }
+                self.token = super::prepare_seed(
+                    || {
+                        self.external(
+                            "download_seed",
+                            Command::new("curl")
+                                .current_dir(&self.root)
+                                .args([
+                                    "--disable",
+                                    "--proto",
+                                    "=https",
+                                    "--proto-redir",
+                                    "=https",
+                                    "--fail",
+                                    "--silent",
+                                    "--show-error",
+                                    "--location",
+                                ])
+                                .arg(url)
+                                .arg("-o")
+                                .arg(&executable),
+                            false,
+                        )
+                        .map(|_| ())
+                    },
+                    || self.verify_file(&executable, digest),
+                    github_token,
+                    || {
+                        use std::os::unix::fs::PermissionsExt;
+                        if self.plan.observes_command("executable") {
+                            self.file_command(
+                                "executable",
+                                Command::new("chmod").arg("700").arg(&executable),
+                            )
+                        } else {
+                            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
+                                .map_err(Into::into)
+                        }
+                    },
+                )?;
             }
             let downloads = self.downloads.as_ref().unwrap().path();
             let seed = downloads.join("chrono-host-release");
-            let (_, repo) = tool
+            let (owner, repo) = tool
                 .repository
                 .split_once('/')
                 .ok_or_else(|| Failure::from("Invalid release repository".to_owned()))?;
-            if !asset_identity::valid_name(repo.as_bytes()) {
-                return fail("Invalid release repository");
-            }
-            let pages = downloads.join(repo);
-            match super::page_source(pages.is_dir(), self.plan.observes_command("pages")) {
-                super::PageSource::Cached => (),
-                super::PageSource::Host => self.host_pages(&seed, &tool.repository, &pages)?,
-                super::PageSource::Resolver => {
+            let key = super::page_directory(owner, repo)
+                .ok_or_else(|| Failure::from("Invalid release repository".to_owned()))?;
+            let pages = downloads.join(key);
+            let inputs = super::page_inputs(
+                pages.is_dir(),
+                self.plan.observes_command("pages"),
+                || self.host_pages(&seed, &tool.repository, &pages),
+                || {
                     let mut request = Command::new(&seed);
                     request
                         .current_dir(&self.root)
@@ -3088,14 +3181,17 @@ mod native {
                     if let Some(token) = &self.token {
                         request.env("GITHUB_TOKEN", token);
                     }
-                    checked(&mut request, false)?;
-                }
-            }
-            let mut inputs = fs::read_dir(&pages)?
-                .map(|entry| entry.map(|e| e.path()))
-                .collect::<io::Result<Vec<_>>>()?;
-            inputs.retain(|p| p.extension().is_some_and(|x| x == "json"));
-            inputs.sort();
+                    checked(&mut request, false).map(|_| ())
+                },
+                || {
+                    let mut inputs = fs::read_dir(&pages)?
+                        .map(|entry| entry.map(|e| e.path()))
+                        .collect::<io::Result<Vec<_>>>()?;
+                    inputs.retain(|p| p.extension().is_some_and(|x| x == "json"));
+                    inputs.sort();
+                    Ok(inputs)
+                },
+            )?;
             let refresh = self.plan.resolver.output == RecipeOutput::MiseToolWithSed;
             let mut command = Command::new(seed);
             command
@@ -3109,42 +3205,52 @@ mod native {
                 .arg(format!("{}-linux-x86_64", tool.command))
                 .arg(format!("{}-macos-aarch64", tool.command))
                 .args(inputs);
-            if refresh {
-                // Both shell redirections take effect before their command is launched.
-                // Keep its partial output visible until the installer's existing trap cleans up.
-                let intermediate = self.work.path().join("release.toml");
-                let plain = fs::File::create(&intermediate)?;
-                self.export_to(&mut command, false);
-                checked_output(shell_io(
-                    &self.root,
-                    &mut command,
-                    self.plan.command_lines.get("resolve").copied(),
-                    None,
-                    Stdio::inherit(),
-                    plain.into(),
-                )?)?;
-                let manifest = fs::OpenOptions::new().append(true).open(&self.manifest)?;
-                let directory = downloads.file_name().unwrap().to_string_lossy();
-                let expression = format!(r#"s|", checksum = |?request={directory}", checksum = |"#);
-                let mut sed = Command::new("sed");
-                sed.arg(expression).arg(&intermediate);
-                self.export_to(&mut sed, false);
-                checked_output(shell_io(
-                    &self.root,
-                    &mut sed,
-                    self.plan.command_lines.get("refresh_recipe").copied(),
-                    None,
-                    Stdio::inherit(),
-                    manifest.into(),
-                )?)?;
-            } else {
-                let bytes = self.external("resolve", &mut command, true)?;
-                fs::OpenOptions::new()
-                    .append(true)
-                    .open(&self.manifest)?
-                    .write_all(&bytes)?;
-            }
-            Ok(())
+            super::write_recipe(
+                refresh,
+                command,
+                |mut command| {
+                    // Both shell redirections take effect before their command is launched.
+                    // Keep its partial output visible until the installer's existing trap cleans up.
+                    let intermediate = self.work.path().join("release.toml");
+                    let plain = fs::File::create(&intermediate)?;
+                    self.export_to(&mut command, false);
+                    checked_output(shell_io(
+                        &self.root,
+                        &mut command,
+                        self.plan.command_lines.get("resolve").copied(),
+                        None,
+                        Stdio::inherit(),
+                        plain.into(),
+                    )?)?;
+                    Ok(intermediate)
+                },
+                |intermediate| {
+                    let manifest = fs::OpenOptions::new().append(true).open(&self.manifest)?;
+                    let directory = downloads.file_name().unwrap().to_string_lossy();
+                    let expression =
+                        format!(r#"s|", checksum = |?request={directory}", checksum = |"#);
+                    let mut sed = Command::new("sed");
+                    sed.arg(expression).arg(&intermediate);
+                    self.export_to(&mut sed, false);
+                    checked_output(shell_io(
+                        &self.root,
+                        &mut sed,
+                        self.plan.command_lines.get("refresh_recipe").copied(),
+                        None,
+                        Stdio::inherit(),
+                        manifest.into(),
+                    )?)
+                    .map(|_| ())
+                },
+                |mut command| self.external("resolve", &mut command, true),
+                |bytes| {
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&self.manifest)?
+                        .write_all(&bytes)
+                        .map_err(Into::into)
+                },
+            )
         }
         // verus-boundary 69f3161012f10bb29e5c626c6b5fd2e29b75077bed48a121b771e086e67275d4 Read host files and mise output and emit recipe and receipt data for recipe, may_reuse_exact, receipt_line and selected_checksums.
         fn resolve(&mut self) -> Result<()> {
