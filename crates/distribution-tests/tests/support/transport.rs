@@ -334,7 +334,15 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
         .append(true)
         .open(fixture.join("calls"))
         .unwrap();
-    writeln!(log, "{}", serde_json::to_string(&(name, args)).unwrap()).unwrap();
+    let record = if env::var_os("FIXTURE_MISE_PATHS").is_some() {
+        use std::os::unix::ffi::OsStringExt;
+        let paths = ["MISE_IGNORED_CONFIG_PATHS", "MISE_TRUSTED_CONFIG_PATHS"]
+            .map(|key| env::var_os(key).map(|value| value.into_vec()));
+        serde_json::to_string(&(name, args, env::current_dir().unwrap(), paths))
+    } else {
+        serde_json::to_string(&(name, args))
+    };
+    writeln!(log, "{}", record.unwrap()).unwrap();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     if env::var("GITHUB_TOKEN").as_deref() == Ok("logged-in-secret") {
         assert_eq!(name, "chrono-host-release");
