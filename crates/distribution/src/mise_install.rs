@@ -591,6 +591,39 @@ pub fn diagnostic(message: String) -> (out: Failure)
     Failure { status: 1, message: Some(message) }
 }
 
+fn registry_failure(message: String) -> (out: Failure)
+    ensures out.status == 5, out.message == Some(message),
+{
+    Failure { status: 5, message: Some(message) }
+}
+
+enum EntryError { Index, Program }
+
+/// A null entry can be indexed, but has no string program. Preserve the
+/// original string and the byte offset of its name for the UTF-8 adapter.
+fn registered_entry(object: bool, null: bool, program: Option<&str>)
+    -> (out: Result<Option<(&str, usize)>, EntryError>)
+    ensures if !object && !null {
+        out is Err && out->Err_0 is Index
+    } else if !object || program is None {
+        out is Err && out->Err_0 is Program
+    } else {
+        let path = program.unwrap();
+        let prefix = ".chrono-harness/bin/".spec_bytes();
+        if prefix.is_prefix_of(path.spec_bytes()) {
+            out == Ok::<Option<(&str,usize)>,EntryError>(Some((path, prefix.len() as usize)))
+        } else { out == Ok::<Option<(&str,usize)>,EntryError>(None) }
+    },
+{
+    if !object && !null { return Err(EntryError::Index); }
+    if !object { return Err(EntryError::Program); }
+    let Some(path) = program else { return Err(EntryError::Program); };
+    let prefix = ".chrono-harness/bin/".as_bytes();
+    if registered_prefix(path.as_bytes(), prefix) {
+        Ok(Some((path, prefix.len())))
+    } else { Ok(None) }
+}
+
 pub fn require_registered(names: Vec<String>) -> (out: Result<Vec<String>,Failure>)
     ensures if names.len() == 0 {
         out matches Err(e) && e.status == 4 && e.message is None
@@ -1059,8 +1092,8 @@ pub use native::{run, run_action, run_fixed_components};
 #[cfg(not(verus_keep_ghost))]
 mod native {
     use super::{
-        Failure, Recipe, Step, admitted_target, recipe, registered_prefix, require_registered,
-        steps,
+        EntryError, Failure, Recipe, Step, admitted_target, recipe, registry_failure,
+        require_registered, steps,
     };
     use crate::asset_identity::{self, Transaction};
     use serde::Deserialize;
@@ -1405,16 +1438,15 @@ mod native {
         )?)
     }
 
-    // verus-boundary f8c2181d9f8ddefc7db4ce1c2e2ca7eb35d9866761c06fb73fe0998b66b5dfe8 Decode ordered JSON entries and jq diagnostics. registered_prefix selects the executable names.
+    // verus-boundary ead2266937445f0ce06dfb440afc3dd1ad3f323310666f3fe38101c3ce8907c7 Supply ordered JSON values to checked_map and registered_entry, render the jq diagnostic or copy selected UTF-8 suffixes.
     fn registered_tools(
         tools: Option<RegisteredTools>,
         selected: &str,
         line: usize,
     ) -> Result<Vec<String>> {
         use serde_json::Value;
-        let error = |reason: String| Failure {
-            status: 5,
-            message: Some(format!("jq: error (at {selected}:{line}): {reason}")),
+        let error = |reason: String| {
+            registry_failure(format!("jq: error (at {selected}:{line}): {reason}"))
         };
         let entries = match tools.unwrap_or(RegisteredTools::Other(Value::Null)) {
             RegisteredTools::Array(values) => values,
@@ -1426,26 +1458,28 @@ mod native {
                 )));
             }
         };
-        let mut names = Vec::new();
-        for entry in entries {
-            if !entry.is_object() && !entry.is_null() {
-                return Err(error(format!(
+        let names = super::checked_map(&entries, |entry| {
+            super::registered_entry(
+                entry.is_object(),
+                entry.is_null(),
+                entry["program"].as_str(),
+            )
+            .map_err(|problem| match problem {
+                EntryError::Index => error(format!(
                     "Cannot index {} with string \"program\"",
-                    json_kind(&entry)
-                )));
-            }
-            let program = entry["program"]
-                .as_str()
-                .ok_or_else(|| error("startswith() requires string inputs".into()))?;
-            const BIN_PREFIX: &str = ".chrono-harness/bin/";
-            if registered_prefix(program.as_bytes(), BIN_PREFIX.as_bytes()) {
-                names.push(program[BIN_PREFIX.len()..].to_owned());
-            }
-        }
-        Ok(names)
+                    json_kind(entry)
+                )),
+                EntryError::Program => error("startswith() requires string inputs".into()),
+            })
+        })?;
+        Ok(names
+            .into_iter()
+            .flatten()
+            .map(|(path, offset)| path[offset..].to_owned())
+            .collect())
     }
 
-    // verus-boundary d234629fa2c6eade663f9bb6837b770ca3df98d171ae318e1496bb470c3268a5 Read selector JSON for registry and permitted_text, preserving platform lookup diagnostics.
+    // verus-boundary fd765538887f9b6eaade5686739a698f70f2d14a48ec064050c25d6a305a698a Read selector JSON for registry and permitted_text, preserving platform lookup diagnostics.
     fn native_registry(root: &Path, registry: &str, platform: &str) -> Result<(String, String)> {
         let source = fs::read_to_string(root.join(registry))?;
         let selector: serde_json::Value =
@@ -1455,16 +1489,14 @@ mod native {
             super::Registry::Platform => selector["platforms"][platform]
                 .as_str()
                 .filter(|p| super::permitted_text(super::TextKind::Selector, p.as_bytes()))
-                .ok_or_else(|| Failure {
-                    status: 5,
-                    message: Some(format!("Missing or invalid host config for {platform}")),
+                .ok_or_else(|| {
+                    registry_failure(format!("Missing or invalid host config for {platform}"))
                 })?,
             super::Registry::Unsupported => {
                 let s = schema.unwrap_or_default();
-                return Err(Failure {
-                    status: 5,
-                    message: Some(format!("Unsupported host config selector: {s}")),
-                });
+                return Err(registry_failure(format!(
+                    "Unsupported host config selector: {s}"
+                )));
             }
             super::Registry::Single => registry,
         };
