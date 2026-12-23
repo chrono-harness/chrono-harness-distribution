@@ -576,7 +576,9 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 Path::new(body).file_name().unwrap().to_str().unwrap(),
                 format!("{page:020}.json")
             );
-            if env::var_os("FIXTURE_API_ERROR").is_some() {
+            if env::var_os("FIXTURE_API_ERROR").is_some()
+                || (page == 2 && env::var("FIXTURE_SECOND_PAGE").as_deref() == Ok("fetch"))
+            {
                 if let Ok(response) = env::var("FIXTURE_RESPONSE") {
                     fs::write(headers, response).unwrap();
                 }
@@ -587,6 +589,20 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             fs::write(body, b"[]").unwrap();
         }
         ("chrono-host-release", ["resolve-install-v1", "--page-state", headers]) => {
+            if Path::new(headers).ends_with("00000000000000000002.headers") {
+                match env::var("FIXTURE_SECOND_PAGE").as_deref() {
+                    Ok("resolve") => {
+                        println!("done");
+                        eprintln!("page resolver failed");
+                        process::exit(17);
+                    }
+                    Ok("invalid") => {
+                        println!("next ");
+                        return;
+                    }
+                    _ => (),
+                }
+            }
             if let Ok(state) = env::var("FIXTURE_PAGE_STATE") {
                 println!("{state}");
             } else {

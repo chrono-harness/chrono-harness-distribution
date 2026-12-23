@@ -60,6 +60,45 @@ fn download_stops_on_success_or_terminal_error() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn release_pages_use_returned_headers_and_stop_at_the_first_error() {
+    use chrono_distribution::mise_install::{PageError, ReleasePages, read_pages};
+    struct Source {
+        requests: Vec<u64>,
+        reads: Vec<u64>,
+        fail_fetch: bool,
+    }
+    impl ReleasePages<u64, u8> for Source {
+        fn fetch(&mut self, page: u64) -> Result<u64, u8> {
+            assert!(page <= 3);
+            self.requests.push(page);
+            if page == 3 && self.fail_fetch {
+                return Err(9);
+            }
+            Ok(page + 20)
+        }
+        fn resolve(&mut self, header: u64) -> Result<String, u8> {
+            self.reads.push(header);
+            match header {
+                21 | 22 => Ok("next".into()),
+                23 => Err(11),
+                _ => panic!("not a fetched header"),
+            }
+        }
+    }
+    for (fail_fetch, error, read) in [(true, 9, 2), (false, 11, 3)] {
+        let mut source = Source {
+            requests: vec![],
+            reads: vec![],
+            fail_fetch,
+        };
+        assert_eq!(read_pages(&mut source), Err(PageError::Command(error)));
+        assert_eq!(source.requests, [1, 2, 3]);
+        assert_eq!(source.reads, &[21, 22, 23][..read]);
+    }
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn installation_decisions_stop_at_the_first_failure() {
     use chrono_distribution::mise_install::*;
     let seen = std::cell::RefCell::new(Vec::new());
