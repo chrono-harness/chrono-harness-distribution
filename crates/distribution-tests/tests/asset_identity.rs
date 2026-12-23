@@ -16,6 +16,9 @@ use vstd::vpanic as panic;
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
+#[path = "support/git.rs"]
+mod git;
+#[cfg(verus_keep_ghost)]
 #[path = "installation.rs"]
 mod installation;
 #[cfg(verus_keep_ghost)]
