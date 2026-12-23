@@ -1830,6 +1830,24 @@ fn mise_ci_recipe_binds_only_the_verified_file_and_preserves_the_receipt_on_reje
     assert_eq!(fs::read_dir(&package).unwrap().count(), 1);
     assert_eq!(fs::read_link(state.join("bin/fixture")).unwrap(), payload);
     assert!(!legacy.exists());
+    // A shell substitution removes every final LF but leaves embedded bytes intact.
+    use std::os::unix::ffi::OsStrExt;
+    // APFS requires a UTF-8 filename. Linux also exercises a non-UTF-8 byte.
+    let name: &[u8] = if cfg!(target_os = "linux") {
+        b"raw\xff\nname\r"
+    } else {
+        b"raw\nname\r"
+    };
+    let raw = stage.path().join(std::ffi::OsStr::from_bytes(name));
+    fs::write(&raw, b"verified").unwrap();
+    let mut observed = raw.clone().into_os_string();
+    observed.push("\n\n");
+    let result = cmd.env("FIXTURE_WHICH_OUTPUT", observed).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    assert_eq!(fs::read_link(state.join("bin/fixture")).unwrap(), raw);
+    assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+    cmd.env_remove("FIXTURE_WHICH_OUTPUT");
     for name in ["..x", ".z", "z", ".a", "a"] {
         fs::write(receipt.with_file_name(name), b"host-owned").unwrap();
     }
@@ -3101,6 +3119,22 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(no_curl.status.code(), Some(127));
     assert_eq!(no_curl.stderr, missing_command("curl", 161).as_bytes());
     cmd.env_remove("CHRONO_TOOL_CHANNEL");
+    for (format, code, diagnostic) in [
+        (
+            "tab",
+            1,
+            format!("SHA-256 mismatch for {}\n", binary.display()),
+        ),
+        ("failed", 17, "read failed\n".to_owned()),
+    ] {
+        let failed = cmd.env("FIXTURE_SUM_FORMAT", format).output().unwrap();
+        assert_eq!(failed.status.code(), Some(code), "{failed:?}");
+        assert!(failed.stdout.is_empty());
+        assert_eq!(failed.stderr, diagnostic.as_bytes());
+        assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
+        assert!(!harness.join("bin").exists());
+    }
+    cmd.env_remove("FIXTURE_SUM_FORMAT");
     fs::remove_file(stage.path().join("sha256sum")).unwrap();
     let no_digest = cmd.output().unwrap();
     assert_eq!(no_digest.status.code(), Some(127));
@@ -3112,7 +3146,12 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert_eq!(failed.stderr, b"fixture install failed\n");
     assert_eq!(fs::read(&receipt).unwrap(), b"previous receipt");
     assert!(!harness.join("bin").exists());
-    let missing_jq = cmd.env_remove("CHRONO_FAIL_MISE").output().unwrap();
+    let missing_jq = cmd
+        .env_remove("CHRONO_FAIL_MISE")
+        .env("FIXTURE_SUM_FORMAT", "bare")
+        .output()
+        .unwrap();
+    cmd.env_remove("FIXTURE_SUM_FORMAT");
     assert_eq!(missing_jq.status.code(), Some(127));
     assert!(missing_jq.stdout.is_empty());
     let expected = if cfg!(target_os = "macos") {
@@ -3172,7 +3211,7 @@ fn host_receipt_preserves_install_errors_and_reads_its_single_registry_after_pub
     assert!(!receipt.exists());
     assert!(!harness.join("bin/fixture").exists());
     symlink(fixture, stage.path().join("cat")).unwrap();
-    let invalid = cmd.output().unwrap();
+    let invalid = cmd.env("FIXTURE_CAT_LF", "yes").output().unwrap();
     assert_eq!(invalid.status.code(), Some(1));
     assert_eq!(
         invalid.stderr,

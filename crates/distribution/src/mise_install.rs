@@ -702,6 +702,55 @@ pub fn digest_matches(actual:&str, expected:&str) -> (ok:bool)
     ensures ok == (actual@ == expected@),
 { actual == expected }
 
+/// Command substitution drops all trailing line feeds. Unix paths otherwise
+/// keep their original bytes, including carriage returns and embedded LF.
+fn shell_bytes(input: Vec<u8>) -> (out: Vec<u8>)
+    ensures
+        out.len() <= input.len(),
+        out@ == input@.take(out.len() as int),
+        out.len() > 0 ==> out@.last() != 10,
+        forall|i:int| out.len() <= i < input.len() ==> #[trigger] input[i] == 10,
+{
+    let mut bytes = input;
+    while bytes.len() > 0 && bytes[bytes.len() - 1] == 10
+        invariant
+            bytes.len() <= input@.len(),
+            bytes@ == input@.take(bytes.len() as int),
+            forall|i:int| bytes.len() <= i < input@.len() ==> #[trigger] input@[i] == 10,
+        decreases bytes.len(),
+    {
+        let ghost last = bytes@.len() - 1;
+        assert(input@[last] == 10);
+        bytes.pop();
+        assert(bytes@ =~= input@.take(last));
+    }
+    bytes
+}
+
+/// The shell recipe uses the first literal space, not general whitespace.
+fn digest_field(bytes: &[u8]) -> (out: &[u8])
+    ensures
+        out.len() <= bytes.len(),
+        out@ == bytes@.take(out.len() as int),
+        out.len() < bytes.len() ==> bytes[out.len() as int] == 32,
+        forall|i:int| 0 <= i < out.len() ==> #[trigger] out[i] != 32,
+{
+    let mut end = 0;
+    while end < bytes.len() && bytes[end] != b' '
+        invariant end <= bytes.len(), forall|i:int| 0 <= i < end ==> #[trigger] bytes[i] != 32,
+        decreases bytes.len() - end,
+    {
+        end += 1;
+    }
+    bytes.split_at(end).0
+}
+
+fn command_file(regular: bool, mode: u32) -> (ok: bool)
+    ensures ok == (regular && (mode & 0o111u32) != 0),
+{
+    regular && mode & 0o111 != 0
+}
+
 /// Preserve the inherited byte lists, including any separators inside them.
 /// The legacy overlay is always ignored. A live overlay still reads selected.
 fn mise_paths(mut ignored:Vec<u8>, mut trusted:Vec<u8>, mut legacy:Vec<u8>,
@@ -1868,7 +1917,7 @@ mod native {
                 Self::Host(path) => path,
             }
         }
-        // verus-boundary 7603d85be8b429300f198bff2d6b29cd2c512afe2e12cfb6c8faf945e05f4fe7 Create the directory via tempfile or mktemp and supply the actual parent, prefix and symlink metadata to scratch_owned.
+        // verus-boundary 33573182671722a6ef5ae7c1367ac549addea267ffbaba95a350aa2eee04ae22 Create via tempfile or mktemp. Decode the latter with shell_bytes and supply the observed parent, prefix and type to scratch_owned.
         fn create(
             root: &Path,
             plan: &Plan,
@@ -1891,13 +1940,8 @@ mod native {
             if !output.status.success() {
                 command_status(child_status(&output))?;
             }
-            let bytes = output.stdout;
             use std::os::unix::ffi::OsStringExt;
-            let mut value = bytes;
-            while value.last() == Some(&b'\n') {
-                value.pop();
-            }
-            let path = PathBuf::from(OsString::from_vec(value));
+            let path = PathBuf::from(OsString::from_vec(super::shell_bytes(output.stdout)));
             // Only the directory created inside the requested parent may enter recursive cleanup.
             let owned = super::scratch_owned(
                 path.parent() == Some(parent),
@@ -2152,7 +2196,7 @@ mod native {
                 |cmd| checked(cmd, capture),
             )
         }
-        // verus-boundary 8471c839dcfa64d181447fc0a615c326343f187ecc77cd42358b5d6dcf40eae8 Bind the observed file and PATH to native or shell hashing using command_path. digest_matches checks the result.
+        // verus-boundary a0fe2467cc192715b48b43759b412e53cb6f36b7a82c82ddee9b4e203f1cfb63 Supply PATH metadata to command_file and hash the file via command_path. Decode digest_field after shell_bytes for digest_matches.
         fn verify_file(&self, path: &Path, expected: &str) -> Result<()> {
             super::command_path(
                 self.plan.observes_command("digest_shasum"),
@@ -2165,7 +2209,7 @@ mod native {
                             .join(dir)
                             .join("sha256sum")
                             .metadata()
-                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                            .is_ok_and(|m| super::command_file(m.is_file(), m.permissions().mode()))
                     });
                     let (mut command, step) = super::command_path(
                         sha256sum,
@@ -2186,20 +2230,16 @@ mod native {
                         true,
                         fs::File::open(path)?.into(),
                     )?)?;
-                    let output = String::from_utf8_lossy(&bytes);
-                    let digest = output
-                        .trim_end_matches('\n')
-                        .split(' ')
-                        .next()
-                        .unwrap_or_default();
-                    asset_identity::require(super::digest_matches(digest, expected), || {
+                    let output = super::shell_bytes(bytes);
+                    let digest = String::from_utf8_lossy(super::digest_field(&output));
+                    asset_identity::require(super::digest_matches(&digest, expected), || {
                         Failure::from(format!("SHA-256 mismatch for {}", path.display()))
                     })
                 },
                 |path| verify(path, expected),
             )
         }
-        // verus-boundary 55e838a2cba7045b97791f70b7f2a28139d23a990e4a926f0ec8f9994394778f Invoke mise which at which_site and translate the command's Unix output bytes to a path.
+        // verus-boundary fb3c0bedac76f5637d90f6c5a564f6e14cb5a31834c9bc15a9cd9b65919a158f Invoke mise which at which_site and pass the Unix path bytes returned by shell_bytes to PathBuf.
         fn which(&self, name: &str, staged: bool) -> Result<PathBuf> {
             let mut command = self.mise();
             if staged {
@@ -2211,11 +2251,7 @@ mod native {
                 true,
             )?;
             use std::os::unix::ffi::OsStringExt;
-            let mut path = bytes;
-            while path.last() == Some(&b'\n') {
-                path.pop();
-            }
-            Ok(PathBuf::from(OsString::from_vec(path)))
+            Ok(PathBuf::from(OsString::from_vec(super::shell_bytes(bytes))))
         }
         // verus-boundary 8099aa1d6b93051516c661602d497e3d2f3a2c94783d03e6fbef906a84d6eefc Create the host directory, supply the read_pages adapter and format pagination errors.
         fn host_pages(&self, seed: &Path, repository: &str, pages: &Path) -> Result<()> {
@@ -2713,7 +2749,7 @@ mod native {
                 remove(&legacy)
             }
         }
-        // verus-boundary 4c19a10814a9ed0fc07e25190bd08037281ac702321943a5fc418362de36da07 Perform the registry and filesystem operations requested by read_registry, checked_map, executable_name and binding.
+        // verus-boundary e6ab41641c7fbbf5cfed2d80e0b3315010ea4f61ee20126ae5cc6c2b3589f6cf Read the registry and bind via checked_map, executable_name and binding. Supply PATH metadata to command_file and realpath or cat output to shell_bytes.
         fn bind(&self) -> Result<()> {
             if !self.plan.bind_registered {
                 return Ok(());
@@ -2741,22 +2777,22 @@ mod native {
                         self.root
                             .join(p)
                             .metadata()
-                            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                            .is_ok_and(|m| super::command_file(m.is_file(), m.permissions().mode()))
                     })
                     .unwrap_or_default();
                 // The substitution is an argument to the shell's record function. Its stdout
                 // is recorded even when realpath exits unsuccessfully.
-                let mut bytes = report_error(self.shell_step(
+                let bytes = report_error(self.shell_step(
                     "record_mise",
                     Command::new("realpath").arg(found),
                     true,
                 ))
                 .map(|output| output.stdout)
                 .unwrap_or_default();
-                while bytes.last() == Some(&b'\n') {
-                    bytes.pop();
-                }
-                fs::write(self.work.path().join("mise.path"), bytes)?;
+                fs::write(
+                    self.work.path().join("mise.path"),
+                    super::shell_bytes(bytes),
+                )?;
             }
             let host_programs;
             let programs = if super::read_registry(
@@ -2810,15 +2846,12 @@ mod native {
                 ) {
                     super::Binding::Recorded => {
                         use std::os::unix::ffi::OsStringExt;
-                        let mut bytes = self.external(
+                        let bytes = self.external(
                             "verified_path",
                             Command::new("cat").arg(recorded),
                             true,
                         )?;
-                        while bytes.last() == Some(&b'\n') {
-                            bytes.pop();
-                        }
-                        PathBuf::from(OsString::from_vec(bytes))
+                        PathBuf::from(OsString::from_vec(super::shell_bytes(bytes)))
                     }
                     super::Binding::Search => {
                         let search = env::var_os("PATH").unwrap_or_default();
