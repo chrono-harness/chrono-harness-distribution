@@ -2851,15 +2851,13 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
         .arg("--bindings")
         .arg(&bindings);
     let lock = root.join("actions.lock");
-    cmd.arg("--actions-lock")
-        .arg(&lock)
-        .args(["--workflow", ".github/workflows/check.yml"]);
     assert!(cmd.output().unwrap().status.success());
     assert!(!environment.exists());
-    fs::write(&bindings,serde_json::to_vec(&json!({"components":[
+    let registered = json!({"components":[
         {"repository":"chrono-harness/first","program":"first","owner_id":101,"repo_id":201,"environment":"CHRONO_CI_FIRST_EXECUTABLE"},
         {"repository":"chrono-harness/second","program":"second","owner_id":101,"repo_id":202,"environment":"CHRONO_CI_SECOND_EXECUTABLE"}
-    ]})).unwrap()).unwrap();
+    ]});
+    fs::write(&bindings, serde_json::to_vec(&registered).unwrap()).unwrap();
     let selection = r#"runs:
   using: composite
   steps:
@@ -2876,70 +2874,141 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
         printf 'CHRONO_CI_SECOND_EXECUTABLE=%s\n' "$CHRONO_CI_SECOND_EXECUTABLE" >> "$GITHUB_ENV"
 "#;
     fs::write(&environment, "previous=value\n").unwrap();
-    for other in [
-        selection.replace("chrono-harness/first@", "unknown/first@"),
-        selection.replace(&"1".repeat(40), "main"),
-        selection.replace("id: two", "id: one"),
-        selection.replace("steps.two.outputs", "steps.one.outputs"),
-        selection.replace("printf 'CHRONO_CI_FIRST", "unexpected 'CHRONO_CI_FIRST"),
-    ] {
-        fs::write(&action, other).unwrap();
-        assert!(!cmd.output().unwrap().status.success());
+    let rejected_before_fetch = |result: std::process::Output, expected: &str| {
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr, format!("{expected}\n").as_bytes());
         assert!(!root.join("calls").exists());
         assert_eq!(
             fs::read_to_string(&environment).unwrap(),
             "previous=value\n"
         );
+    };
+    // No lock argument here. A missing lock must not mask invalid input.
+    for (other, reason) in [
+        (
+            selection.replace("chrono-harness/first@", "unknown/first@"),
+            "unregistered component unknown/first",
+        ),
+        (
+            selection.replace(&"1".repeat(40), "main"),
+            "invalid or duplicate fixed component selection",
+        ),
+        (
+            selection.replace("id: two", "id: one"),
+            "invalid or duplicate fixed component selection",
+        ),
+        (
+            selection.replace("steps.two.outputs", "steps.one.outputs"),
+            "unexpected historical binding for CHRONO_CI_SECOND_EXECUTABLE",
+        ),
+        (
+            selection.replace("printf 'CHRONO_CI_FIRST", "unexpected 'CHRONO_CI_FIRST"),
+            "unsupported historical environment publication",
+        ),
+    ] {
+        fs::write(&action, other).unwrap();
+        rejected_before_fetch(cmd.output().unwrap(), reason);
     }
+    fs::write(&action, selection).unwrap();
+    for (repository, variable, reason) in [
+        (
+            "external/second",
+            "CHRONO_CI_SECOND_EXECUTABLE",
+            "unexpected component repository external/second",
+        ),
+        (
+            "chrono-harness/first",
+            "CHRONO_CI_SECOND_EXECUTABLE",
+            "duplicate component repository",
+        ),
+        (
+            "chrono-harness/second",
+            "CHRONO_CI_FIRST_EXECUTABLE",
+            "invalid or duplicate component registration",
+        ),
+        (
+            "chrono-harness/first",
+            "CHRONO_CI_FIRST_EXECUTABLE",
+            "invalid or duplicate component registration",
+        ),
+        (
+            "external/first",
+            "CHRONO_CI_FIRST_EXECUTABLE",
+            "unexpected component repository external/first",
+        ),
+    ] {
+        let mut other = registered.clone();
+        other["components"][1]["repository"] = json!(repository);
+        other["components"][1]["environment"] = json!(variable);
+        fs::write(&bindings, serde_json::to_vec(&other).unwrap()).unwrap();
+        rejected_before_fetch(cmd.output().unwrap(), reason);
+    }
+    fs::write(&bindings, serde_json::to_vec(&registered).unwrap()).unwrap();
+    cmd.arg("--actions-lock")
+        .arg(&lock)
+        .args(["--workflow", ".github/workflows/check.yml"]);
+    fs::remove_file(&action).unwrap();
+    assert!(cmd.output().unwrap().status.success());
+    assert!(!root.join("calls").exists());
+    assert_eq!(fs::read(&environment).unwrap(), b"previous=value\n");
+    fs::create_dir(&action).unwrap();
+    rejected_before_fetch(
+        cmd.output().unwrap(),
+        "expected a regular fixed component action file",
+    );
+    fs::remove_dir(&action).unwrap();
     fs::write(&action, selection).unwrap();
     let first = format!("chrono-harness/first@{}", "1".repeat(40));
     let second = format!("chrono-harness/second@{}", "2".repeat(40));
     let locked = json!({"version":"v0.0.3","workflows":{".github/workflows/check.yml":[first,second]},
         "dependencies":{&first:{"commit":format!("sha1-{}","1".repeat(40)),"owner_id":101,"repo_id":201},
                         &second:{"commit":format!("sha1-{}","2".repeat(40)),"owner_id":101,"repo_id":202}}});
-    for (path, wrong) in [
-        ("/version".to_owned(), json!("unknown")),
-        (
-            "/workflows/.github~1workflows~1check.yml".to_owned(),
-            json!([first]),
-        ),
-        (
-            "/workflows/.github~1workflows~1check.yml".to_owned(),
-            json!([first, first, second]),
-        ),
-        (
-            format!(
-                "/dependencies/chrono-harness~1first@{}/commit",
-                "1".repeat(40)
-            ),
-            json!(format!("sha1-{}", "2".repeat(40))),
-        ),
-        (
-            format!(
-                "/dependencies/chrono-harness~1first@{}/owner_id",
-                "1".repeat(40)
-            ),
-            json!(102),
-        ),
-        (
-            format!(
-                "/dependencies/chrono-harness~1first@{}/repo_id",
-                "1".repeat(40)
-            ),
-            json!(202),
-        ),
+    let first_error = "component pin disagrees with the GitHub Actions lock: chrono-harness/first";
+    let second_error =
+        "component pin disagrees with the GitHub Actions lock: chrono-harness/second";
+    let version_error = "unsupported GitHub Actions lock version";
+    let workflow = ".github/workflows/check.yml";
+    let mut check_lock = |other: &Value, reason: &str| {
+        fs::write(&lock, serde_json::to_vec(other).unwrap()).unwrap();
+        rejected_before_fetch(cmd.output().unwrap(), reason);
+    };
+    let mut missing = locked.clone();
+    missing["version"] = json!("unknown");
+    check_lock(&missing, version_error);
+    missing["workflows"] = json!({});
+    check_lock(&missing, version_error);
+    missing["version"] = json!("v0.0.3");
+    check_lock(&missing, "missing workflow in GitHub Actions lock");
+    for (uses, reason) in [
+        (json!([first]), second_error),
+        (json!([first, first, second]), first_error),
+        (json!([second, first, null, second]), second_error),
     ] {
-        let mut other = locked.clone();
-        *other.pointer_mut(&path).unwrap() = wrong;
-        fs::write(&lock, serde_json::to_vec(&other).unwrap()).unwrap();
-        assert!(!cmd.output().unwrap().status.success(), "{path}");
-        assert!(!root.join("calls").exists());
-        assert_eq!(
-            fs::read_to_string(&environment).unwrap(),
-            "previous=value\n"
-        );
+        let mut wrong = locked.clone();
+        wrong["workflows"][workflow] = uses;
+        check_lock(&wrong, reason);
     }
-    fs::write(&lock, serde_json::to_vec(&locked).unwrap()).unwrap();
+    for (field, value) in [
+        ("commit", json!(format!("sha1-{}", "2".repeat(40)))),
+        ("owner_id", json!(102)),
+        ("repo_id", json!(202)),
+    ] {
+        let mut wrong = locked.clone();
+        wrong["dependencies"][&first][field] = value;
+        check_lock(&wrong, first_error);
+    }
+    for host in [json!("example.org"), json!(null), json!(7)] {
+        let mut wrong = locked.clone();
+        wrong["dependencies"][&second]["hostname"] = host;
+        check_lock(&wrong, second_error);
+        wrong["dependencies"][&first]["owner_id"] = json!(0);
+        check_lock(&wrong, first_error);
+    }
+    let mut valid = locked.clone();
+    valid["dependencies"][&second]["hostname"] = json!("github.com");
+    valid["workflows"][".github/workflows/check.yml"] = json!([null, second, first, "other"]);
+    fs::write(&lock, serde_json::to_vec(&valid).unwrap()).unwrap();
     let recipe = |repo: &str, tools: &[&str]| {
         tools.iter().map(|tool|{
             let digest=hex::encode(Sha256::digest(tool.as_bytes()));

@@ -970,14 +970,43 @@ pub fn fixed_component_identity(id: &[u8], oid: &[u8]) -> (accepted: bool)
     component_name(id) && component_hex(oid, 40)
 }
 
+pub open spec fn valid_registration(repo:Seq<u8>, program:Seq<u8>, variable:Seq<u8>,
+    prefix:bool, suffix:bool, fresh:bool) -> bool
+{
+    spec_component_name(repo) && spec_component_name(program) && prefix && suffix && fresh
+        && forall|i:int| 0 <= i < variable.len() ==> (65 <= #[trigger] variable[i] <= 90
+            || 48 <= variable[i] <= 57 || variable[i] == 95)
+}
+
 pub fn registration_bytes(repo:&[u8], program:&[u8], variable:&[u8], prefix:bool, suffix:bool, fresh:bool)
     -> (valid:bool)
-    ensures valid == (spec_component_name(repo@) && spec_component_name(program@) && prefix && suffix && fresh
-        && forall|i:int| 0 <= i < variable.len() ==> (65 <= #[trigger] variable[i] <= 90
-            || 48 <= variable[i] <= 57 || variable[i] == 95)),
+    ensures valid == valid_registration(repo@,program@,variable@,prefix,suffix,fresh),
 {
     component_name(repo) && component_name(program) && prefix && suffix
         && component_environment_bytes(variable) && fresh
+}
+
+enum RegistrationError { Source, Fields, Repository }
+
+/// A missing organization prefix takes precedence over field errors, and a
+/// repeated environment name takes precedence over a repeated repository.
+fn registration(repository:Option<&[u8]>, program:&[u8], variable:&[u8],
+    prefix:bool, suffix:bool, fresh_variable:bool, fresh_repository:bool)
+    -> (out:Result<(),RegistrationError>)
+    ensures out == match repository {
+        None => Err(RegistrationError::Source),
+        Some(repo) => if !valid_registration(repo@,program@,variable@,prefix,suffix,fresh_variable) {
+            Err(RegistrationError::Fields)
+        } else if !fresh_repository { Err(RegistrationError::Repository) }
+        else { Ok(()) },
+    },
+{
+    let Some(repo) = repository else { return Err(RegistrationError::Source); };
+    if !registration_bytes(repo,program,variable,prefix,suffix,fresh_variable) {
+        return Err(RegistrationError::Fields);
+    }
+    if !fresh_repository { return Err(RegistrationError::Repository); }
+    Ok(())
 }
 
 pub fn composite_layout(using:&str, shell:&str, components:usize, bindings:usize) -> (ok:bool)
@@ -988,6 +1017,84 @@ pub fn selected_component(id:&[u8], oid:&[u8], new_id:bool, new_var:bool) -> (ok
     ensures ok == (new_id && new_var && spec_component_name(id@) && oid.len() == 40
         && forall|i:int| 0 <= i < oid.len() ==> component_hex_digit(#[trigger] oid[i])),
 { new_id && new_var && fixed_component_identity(id,oid) }
+
+fn lock_workflow<'a,T>(version:Option<&str>, uses:Option<&'a [T]>)
+    -> (out:Result<&'a [T],&'static str>)
+    ensures out == if !(version matches Some(v) && v@ == "v0.0.3"@) {
+        Err("unsupported GitHub Actions lock version")
+    } else { match uses {
+        Some(entries) => Ok(entries),
+        None => Err("missing workflow in GitHub Actions lock"),
+    }},
+{
+    match version {
+        Some(v) if v == "v0.0.3" => match uses {
+            Some(entries) => Ok(entries),
+            None => Err("missing workflow in GitHub Actions lock"),
+        },
+        _ => Err("unsupported GitHub Actions lock version"),
+    }
+}
+
+spec fn references(reads:Seq<Option<&str>>, key:&str) -> nat
+    decreases reads.len(),
+{
+    if reads.len() == 0 { 0 }
+    else { references(reads.drop_last(),key)
+        + if reads.last() matches Some(s) && s@ == key@ { 1nat } else { 0nat } }
+}
+
+/// Count every occurrence, including nonadjacent duplicates. YAML decoding
+/// supplies the string view of each entry. Nonstrings never match.
+fn lock_references<'a,T,F>(uses:&'a [T], key:&str, read:F) -> (count:usize)
+    where F:Fn(&'a T)->Option<&'a str>,
+    requires forall|i:int| 0 <= i < uses.len() ==> read.requires((&uses[i],)),
+    ensures exists|seen:Seq<Option<&str>>| #![trigger seen.len()]
+        seen.len() == uses.len() && count == references(seen,key)
+        && forall|i:int| 0 <= i < uses.len() ==> read.ensures((&uses[i],),#[trigger] seen[i]),
+{
+    let mut i = 0usize;
+    let mut count = 0usize;
+    let ghost mut seen:Seq<Option<&str>> = Seq::empty();
+    while i < uses.len()
+        invariant
+            count <= i <= uses.len(),
+            forall|j:int| 0 <= j < uses.len() ==> read.requires((&uses[j],)),
+            seen.len() == i, count == references(seen,key),
+            forall|j:int| 0 <= j < i ==> read.ensures((&uses[j],),#[trigger] seen[j]),
+        decreases uses.len()-i,
+    {
+        let value = read(&uses[i]);
+        proof {
+            let next = seen.push(value);
+            assert(next.drop_last() =~= seen);
+            assert(next.last() == value);
+            seen = next;
+        }
+        if let Some(text) = value {
+            if text == key { count += 1; }
+        }
+        i += 1;
+    }
+    count
+}
+
+fn lock_host(host:Option<Option<&str>>) -> (ok:bool)
+    ensures ok == (host is None || (host matches Some(Some(name)) && name@ == "github.com"@)),
+{
+    match host { None => true, Some(Some(name)) => name == "github.com", Some(None) => false }
+}
+
+fn pin_result(valid:bool, repository:&str) -> (out:Result<(),Failure>)
+    ensures if valid { out == Ok::<(),Failure>(()) }
+        else { out matches Err(e) && e.status == 1 && (e.message matches Some(text)
+            && text@ == "component pin disagrees with the GitHub Actions lock: "@ + repository@) },
+{
+    if valid { return Ok(()); }
+    let mut message = "component pin disagrees with the GitHub Actions lock: ".to_string();
+    message.push_str(repository);
+    Err(diagnostic(message))
+}
 
 pub fn component_pin(references:usize, actual:(Option<u64>,Option<u64>),
     expected:(Option<u64>,Option<u64>), host_ok:bool, revision:Option<&str>, oid:&str) -> (valid:bool)
@@ -3207,29 +3314,35 @@ mod native {
         run: String,
     }
 
-    // verus-boundary d835113a14e8043f586f84a12810ccbdb9a5fe69baec84e8d2604aa0a7c811de Decode the component registry into ordered maps. registration_bytes checks names, exported variables and fresh membership.
+    // verus-boundary 0ec68a0af23f63980dfed55cc3cf0b086336a2d637813fedc2dbc8a858ac5c65 Supply decoded fields, prefix and map observations to registration and store the admitted binding.
     fn registered_components(bindings: Bindings) -> Result<BTreeMap<String, ComponentBinding>> {
+        use super::RegistrationError;
+        use std::collections::btree_map::Entry;
         let mut registry = BTreeMap::new();
         let mut variables = BTreeSet::new();
         for row in bindings.components {
-            let repository = row
-                .repository
-                .strip_prefix("chrono-harness/")
-                .ok_or_else(|| format!("unexpected component repository {}", row.repository))?;
-            asset_identity::require(
-                super::registration_bytes(
-                    repository.as_bytes(),
-                    row.program.as_bytes(),
-                    row.environment.as_bytes(),
-                    row.environment.starts_with("CHRONO_CI_"),
-                    row.environment.ends_with("_EXECUTABLE"),
-                    variables.insert(row.environment.clone()),
-                ),
-                || Failure::from("invalid or duplicate component registration".to_owned()),
-            )?;
-            if registry.insert(row.repository.clone(), row).is_some() {
-                return fail("duplicate component repository");
-            }
+            let entry = registry.entry(row.repository.clone());
+            super::registration(
+                row.repository
+                    .strip_prefix("chrono-harness/")
+                    .map(str::as_bytes),
+                row.program.as_bytes(),
+                row.environment.as_bytes(),
+                row.environment.starts_with("CHRONO_CI_"),
+                row.environment.ends_with("_EXECUTABLE"),
+                variables.insert(row.environment.clone()),
+                matches!(entry, Entry::Vacant(_)),
+            )
+            .map_err(|reason| match reason {
+                RegistrationError::Source => {
+                    format!("unexpected component repository {}", row.repository)
+                }
+                RegistrationError::Fields => {
+                    "invalid or duplicate component registration".to_owned()
+                }
+                RegistrationError::Repository => "duplicate component repository".to_owned(),
+            })?;
+            entry.or_insert(row);
         }
         Ok(registry)
     }
@@ -3303,7 +3416,7 @@ mod native {
         Ok(plan)
     }
 
-    // verus-boundary 31d068714a7a705e1ec1b8796abe0860ef9199899c4a35a95073172b813d8e33 Supply workflow reference counts and YAML lock fields to component_pin and name a failing repository.
+    // verus-boundary fecfe48294bd6ed604586ff33eafd9320fcb8c7d56f50885dea5c028f549b7a9 Read YAML fields for lock_workflow, lock_references, lock_host and component_pin. Supply the repository to pin_result in checked_map order.
     fn check_component_lock(
         path: &str,
         workflow: &str,
@@ -3312,40 +3425,29 @@ mod native {
         use serde_yaml_ng::Value;
         let lock: Value = serde_yaml_ng::from_slice(&fs::read(path)?)
             .map_err(|_| "invalid GitHub Actions lock".to_owned())?;
-        if lock["version"].as_str() != Some("v0.0.3") {
-            return fail("unsupported GitHub Actions lock version");
-        }
-        let uses = lock["workflows"][workflow]
-            .as_sequence()
-            .ok_or("missing workflow in GitHub Actions lock".to_owned())?;
-        for (binding, oid) in plan {
+        let uses = super::lock_workflow(
+            lock["version"].as_str(),
+            lock["workflows"][workflow].as_sequence().map(Vec::as_slice),
+        )
+        .map_err(|message| Failure::from(message.to_owned()))?;
+        super::checked_map(plan, |(binding, oid)| {
             let key = format!("{}@{oid}", binding.repository);
             let record = &lock["dependencies"][&key];
-            let references = uses
-                .iter()
-                .filter(|value| value.as_str() == Some(&key))
-                .count();
-            asset_identity::require(
+            let references = super::lock_references(uses, &key, Value::as_str);
+            super::pin_result(
                 super::component_pin(
                     references,
                     (record["owner_id"].as_u64(), record["repo_id"].as_u64()),
                     (binding.owner_id, binding.repo_id),
-                    record
-                        .get("hostname")
-                        .is_none_or(|name| name.as_str() == Some("github.com")),
+                    super::lock_host(record.get("hostname").map(Value::as_str)),
                     record["commit"]
                         .as_str()
                         .and_then(|value| value.strip_prefix("sha1-")),
                     oid,
                 ),
-                || {
-                    Failure::from(format!(
-                        "component pin disagrees with the GitHub Actions lock: {}",
-                        binding.repository
-                    ))
-                },
-            )?;
-        }
+                &binding.repository,
+            )
+        })?;
         Ok(())
     }
 
