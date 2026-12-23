@@ -4259,6 +4259,7 @@ fn registered_copier_queries_preserve_failure_order_and_existing_selection() {
     let selected = ".chrono-harness/selected file.json";
     let selected_file = host.join(selected);
     symlink(&host, harness.join("link")).unwrap();
+    symlink("absent", host.join("叶")).unwrap();
     fs::write(harness.join("config.json"), b"{}").unwrap();
     let entry = ".chrono-harness/install-tools.sh";
     let fixture = env!("CARGO_BIN_EXE_distribution-transport-fixture");
@@ -4308,6 +4309,30 @@ fn registered_copier_queries_preserve_failure_order_and_existing_selection() {
                 "Symbolic link in host config path: .chrono-harness/link\n",
             ),
             (
+                Some(".chrono-harness/link/叶"),
+                1,
+                1,
+                "Symbolic link in host config path: .chrono-harness/link/叶\n",
+            ),
+            (
+                Some(".chrono-harness/link/./叶"),
+                1,
+                1,
+                "Invalid host config path: .chrono-harness/link/./叶\n",
+            ),
+            (
+                Some(".chrono-harness//leaf"),
+                1,
+                1,
+                "Invalid host config path: .chrono-harness//leaf\n",
+            ),
+            (
+                Some(".chrono-harness/"),
+                1,
+                1,
+                "Invalid host config path: .chrono-harness/\n",
+            ),
+            (
                 Some(".chrono-harness/absent"),
                 1,
                 1,
@@ -4331,6 +4356,191 @@ fn registered_copier_queries_preserve_failure_order_and_existing_selection() {
             assert!(!harness.join("bin").exists());
         }
         fs::remove_file(tools.join("jq")).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn registered_bindings_consume_recorded_paths_in_order_and_stop_after_publication() {
+    let stage = tempdir().unwrap();
+    let base = stage.path().canonicalize().unwrap();
+    let host = base.join("host");
+    let harness = host.join(".chrono-harness");
+    let bin = harness.join("bin");
+    fs::create_dir_all(host.join(".config/mise/conf.d")).unwrap();
+    fs::create_dir_all(&harness).unwrap();
+    let selected = ".chrono-harness/selected file.json";
+    save(&harness.join("config.json"), &json!({}));
+    save(
+        &harness.join("request.json"),
+        &json!({
+            "selection":"receipt", "bind_registered":true,
+            "registry_commands":{"selector_linux":105,"selector_macos":112,"programs":120},
+            "command_lines":{"record_mise":123,"verified_path":75,"link":132},
+            "tools":[{"command":"fixture","repository":"example/fixture","selector":"preview"}],
+            "resolver":{"version":"unused","linux_sha256":"","macos_sha256":""}
+        }),
+    );
+    let digest = hex::encode(Sha256::digest(b"verified"));
+    fs::write(base.join("fixture"), b"verified").unwrap();
+    let pins = base.join("fixed.toml");
+    fs::write(&pins,format!("[tools.\"http:fixture\"]\nversion=\"1.2.3\"\n[tools.\"http:fixture\".platforms]\nlinux-x64={{checksum=\"sha256:{digest}\"}}\nmacos-arm64={{checksum=\"sha256:{digest}\"}}\n")).unwrap();
+    let receipt = harness.join("state/tool-selection/versions.toml");
+    let expected = format!("fixture = [\"1.2.3\", \"sha256:{digest}\", \"sha256:{digest}\"]\n");
+    let skipped = shell_tools(&base);
+    fs::write(skipped.join("mise"), b"not executable").unwrap();
+    for name in ["jq", "mise", "realpath", "cat", "ln"] {
+        symlink(
+            env!("CARGO_BIN_EXE_distribution-transport-fixture"),
+            base.join(name),
+        )
+        .unwrap();
+    }
+    let targets = [
+        base.join("actual\nmise\r"),
+        base.join("ambient/verus"),
+        base.join("fixture"),
+    ];
+    let log = base.join("calls");
+    for (case, code, stderr, linked) in [
+        ("link", 29, "cannot link .chrono-harness/bin/verus\n", 1),
+        ("cat", 17, "cannot read recorded path\n", 0),
+        (
+            "regular",
+            1,
+            "Cannot bind the installed tool over .chrono-harness/bin/verus\n",
+            1,
+        ),
+        (
+            "invalid",
+            1,
+            "Invalid registered executable: .chrono-harness/bin/a/b\n",
+            1,
+        ),
+        (
+            "directory",
+            1,
+            "Cannot bind installed tools through symbolic link .chrono-harness/bin\n",
+            0,
+        ),
+        ("realpath", 0, "realpath failed after output\n", 3),
+        ("ok", 0, "", 3),
+    ] {
+        let middle = if case == "invalid" { "a/b" } else { "verus" };
+        save(
+            &host.join(selected),
+            &json!({"tools":[{"program":".chrono-harness/bin/mise"},{"program":"unselected"},
+            {"program":format!(".chrono-harness/bin/{middle}")},{"program":".chrono-harness/bin/fixture"}]}),
+        );
+        fs::write(&log, b"").unwrap();
+        if receipt.exists() {
+            fs::write(&receipt, b"previous").unwrap();
+        }
+        if case == "directory" {
+            symlink(&skipped, &bin).unwrap();
+        } else {
+            fs::create_dir(&bin).unwrap();
+            if case == "regular" {
+                fs::write(bin.join("verus"), b"keep").unwrap();
+            }
+            if case == "ok" {
+                symlink("old", bin.join("fixture")).unwrap();
+            }
+        }
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chrono-distribution-test-cli"));
+        cmd.args(["install-mise", "--host-root"])
+            .arg(&host)
+            .args(["--request", ".chrono-harness/request.json"])
+            .env_remove("CHRONO_TOOL_CHANNEL")
+            .env("PATH", std::env::join_paths([&skipped, &base]).unwrap())
+            .env("CHRONO_CI_FIXED_PINS", &pins)
+            .env("CHRONO_MISE_FIXTURE", &base)
+            .env("FIXTURE_REGISTRY_PATH", selected)
+            .env("FIXTURE_CAT_LF", "1")
+            .env("CHRONO_PUBLIC_SH_ENTRY", ".chrono-harness/install-tools.sh");
+        match case {
+            "link" => {
+                cmd.env("FIXTURE_LINK_FAIL", ".chrono-harness/bin/verus");
+            }
+            "cat" => {
+                cmd.env("FIXTURE_READ_FAIL", "1");
+            }
+            "realpath" => {
+                cmd.env("FIXTURE_REALPATH_FAIL", "1");
+            }
+            _ => (),
+        }
+        let result = cmd.output().unwrap();
+        assert_eq!(result.status.code(), Some(code), "{case} {result:?}");
+        assert_eq!(String::from_utf8(result.stderr).unwrap(), stderr, "{case}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
+        let calls: Vec<(String, Vec<String>)> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(calls[0].0, "jq");
+        assert_eq!(calls[1].0, "jq");
+        assert_eq!(calls.iter().filter(|(name, _)| name == "jq").count(), 2);
+        let links: Vec<_> = calls.iter().filter(|(name, _)| name == "ln").collect();
+        assert_eq!(links.len(), linked + usize::from(case == "link"));
+        for (index, name) in ["mise", "verus", "fixture"].iter().enumerate() {
+            if let Some((_, args)) = links.get(index) {
+                assert_eq!(
+                    *args,
+                    [
+                        "-sfn".to_string(),
+                        targets[index].display().to_string(),
+                        format!(".chrono-harness/bin/{name}")
+                    ]
+                );
+            }
+            let dest = bin.join(name);
+            if index < linked {
+                assert_eq!(fs::read_link(dest).unwrap(), targets[index]);
+            } else if case == "regular" && index == 1 {
+                assert_eq!(fs::read(dest).unwrap(), b"keep");
+            } else if case != "directory" {
+                assert!(dest.symlink_metadata().is_err());
+            }
+        }
+        let observed: Vec<_> = calls
+            .iter()
+            .filter_map(|(name, args)| match name.as_str() {
+                "realpath" | "ln" => Some(name.as_str()),
+                "cat" => Some(Path::new(&args[0]).file_name().unwrap().to_str().unwrap()),
+                "mise" if args[0] == "which" => {
+                    assert_eq!(args, &["which", "verus"]);
+                    Some("which")
+                }
+                _ => None,
+            })
+            .collect();
+        let sequence = [
+            "realpath",
+            "mise.path",
+            "ln",
+            "which",
+            "ln",
+            "fixture.path",
+            "ln",
+        ];
+        let count = match case {
+            "directory" => 0,
+            "cat" => 2,
+            "regular" | "invalid" => 3,
+            "link" => 5,
+            _ => 7,
+        };
+        assert_eq!(observed, &sequence[..count], "{case}");
+        if case == "directory" {
+            assert_eq!(fs::read_link(&bin).unwrap(), skipped);
+            assert_eq!(fs::read(skipped.join("mise")).unwrap(), b"not executable");
+            fs::remove_file(&bin).unwrap();
+        } else {
+            fs::remove_dir_all(&bin).unwrap();
+        }
     }
 }
 

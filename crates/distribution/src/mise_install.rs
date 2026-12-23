@@ -377,6 +377,53 @@ pub fn executable_name(bytes:&[u8]) -> (ok:bool)
     true
 }
 
+/// A raw line without the prefix is unchanged by the shell's prefix removal.
+/// The structured registry instead omits that entry.
+pub fn program_offset(path:&str) -> (offset:Option<usize>)
+    ensures ({
+        let prefix = ".chrono-harness/bin/".spec_bytes();
+        offset == if prefix.is_prefix_of(path.spec_bytes()) {
+            Some(prefix.len() as usize)
+        } else { None }
+    }),
+{
+    let prefix = ".chrono-harness/bin/".as_bytes();
+    if registered_prefix(path.as_bytes(), prefix) { Some(prefix.len()) } else { None }
+}
+
+/// Direct and command-based bindings use the same resolved path. A failed
+/// lookup supplies the failure without invoking either link operation.
+pub fn bind_path<P,E,A,B>(path: Result<P,E>, declared: bool, host: A, direct: B)
+    -> (out: Result<(),E>)
+    where A:FnOnce(P)->Result<(),E>, B:FnOnce(P)->Result<(),E>,
+    requires path matches Ok(p) ==> if declared { host.requires((p,)) } else { direct.requires((p,)) },
+    ensures match path {
+        Err(e) => out == Err::<(),E>(e),
+        Ok(p) => if declared { host.ensures((p,),out) } else { direct.ensures((p,),out) },
+    },
+{
+    command_path(declared, path?, host, direct)
+}
+
+pub enum BindError { Invalid, Occupied }
+
+/// Probe a binding target only after the command is one valid segment.
+/// Existing symlinks are replaceable. Ordinary files and directories are not.
+pub fn bind_target<F:FnOnce()->Option<bool>>(name:&[u8], link:F) -> (out:Result<(),BindError>)
+    requires link.requires(()),
+    ensures if name.len() == 0 || name@ == seq![46u8] || name@ == seq![46u8,46u8] || name@.contains(47u8) {
+        out matches Err(BindError::Invalid)
+    } else {
+        exists|seen:Option<bool>| #[trigger] link.ensures((),seen)
+            && if seen == Some(false) { out matches Err(BindError::Occupied) } else { out is Ok }
+    },
+{
+    if !executable_name(name) { return Err(BindError::Invalid); }
+    let seen = link();
+    assert(link.ensures((),seen));
+    match seen { Some(false) => Err(BindError::Occupied), _ => Ok(()) }
+}
+
 pub enum Publish { RemoveOverlay, WriteOverlay, RemoveReceipt, WriteReceipt }
 
 pub fn publication(overlay_size:Option<u64>, empty:bool) -> (out:Publish)
@@ -873,9 +920,8 @@ fn registered_entry(object: bool, null: bool, program: Option<&str>)
     if !object && !null { return Err(EntryError::Index); }
     if !object { return Err(EntryError::Program); }
     let Some(path) = program else { return Err(EntryError::Program); };
-    let prefix = ".chrono-harness/bin/".as_bytes();
-    if registered_prefix(path.as_bytes(), prefix) {
-        Ok(Some((path, prefix.len())))
+    if let Some(offset) = program_offset(path) {
+        Ok(Some((path, offset)))
     } else { Ok(None) }
 }
 
@@ -1461,6 +1507,104 @@ pub fn registry_segment(bytes: &[u8]) -> (ok: bool)
 {
     !bytes.is_empty() && !(bytes.len() == 1 && bytes[0] == 46)
         && !(bytes.len() == 2 && bytes[0] == 46 && bytes[1] == 46)
+}
+
+/// Every delimiter (including the final end of input) must close one
+/// nonempty component other than "." or "..".
+pub open spec fn config_part(path:Seq<u8>, start:int, end:int) -> bool {
+    0 <= start < end && (start == 0 || path[start-1] == 47)
+        && (forall|j:int| start <= j < end ==> #[trigger] path[j] != 47)
+        && !(end-start == 1 && path[start] == 46)
+        && !(end-start == 2 && path[start] == 46 && path[start+1] == 46)
+}
+
+pub open spec fn config_component(path:Seq<u8>, end:int) -> bool {
+    exists|start:int| config_part(path,start,end)
+}
+
+pub open spec fn config_prefix(path:Seq<u8>, end:int) -> bool {
+    0 <= end <= path.len() && (end == path.len() || path[end] == 47)
+}
+
+pub fn registry_path(path:&[u8]) -> (ok:bool)
+    ensures ok == (forall|end:int| #[trigger] config_prefix(path@,end)
+        ==> config_component(path@,end)),
+{
+    let mut start = 0usize;
+    let mut end = 0usize;
+    loop
+        invariant start <= end <= path.len(), start == 0 || path[start-1] == 47,
+            forall|j:int| start <= j < end ==> #[trigger] path[j] != 47,
+            forall|j:int| 0 <= j < end && #[trigger] config_prefix(path@,j)
+                ==> config_component(path@,j),
+        decreases path.len()-end,
+    {
+        if end == path.len() || path[end] == b'/' {
+            assert(config_prefix(path@,end as int));
+            let bytes = path.split_at(end).0.split_at(start).1;
+            if !registry_segment(bytes) {
+                proof {
+                    if config_component(path@,end as int) {
+                        let k = choose|k:int| config_part(path@, k, end as int);
+                        if k < start { assert(path[start-1] != 47); }
+                        if k > start { assert(path[k-1] != 47); }
+                        assert(k == start);
+                        assert(false);
+                    }
+                }
+                return false;
+            }
+            assert(config_part(path@,start as int,end as int));
+            assert(config_component(path@,end as int));
+            if end == path.len() { return true; }
+            start = end+1;
+        }
+        end += 1;
+    }
+}
+
+pub enum ConfigError { Invalid, Link(usize), Missing }
+
+/// Prefixes are visited from the leaf back to the root. Only after every
+/// link check succeeds may the file observation decide admission.
+pub fn inspect_config<L:Fn(usize)->bool, R:FnOnce()->bool>(path:&[u8], linked:L, regular:R)
+    -> (result:Result<(),ConfigError>)
+    requires forall|i:usize| #[trigger] config_prefix(path@,i as int) ==> linked.requires((i,)),
+        regular.requires(()),
+    ensures (result matches Err(ConfigError::Invalid)) ==
+            !(forall|end:int| #[trigger] config_prefix(path@,end) ==> config_component(path@,end)),
+        match result {
+            Err(ConfigError::Invalid) => true,
+            Err(ConfigError::Link(i)) => config_prefix(path@,i as int) && linked.ensures((i,),true)
+                && forall|j:usize| i < j && #[trigger] config_prefix(path@,j as int) ==> linked.ensures((j,),false),
+            _ => regular.ensures((),result is Ok)
+                && forall|j:usize| #[trigger] config_prefix(path@,j as int) ==> linked.ensures((j,),false),
+        },
+{
+    if !registry_path(path) { return Err(ConfigError::Invalid); }
+    let mut i = path.len();
+    loop
+        invariant i <= path.len(), regular.requires(()),
+            forall|end:int| #[trigger] config_prefix(path@,end) ==> config_component(path@,end),
+            forall|j:usize| #[trigger] config_prefix(path@,j as int) ==> linked.requires((j,)),
+            forall|j:usize| i < j && #[trigger] config_prefix(path@,j as int) ==> linked.ensures((j,),false),
+        decreases i,
+    {
+        if i == path.len() || path[i] == b'/' {
+            assert(config_prefix(path@,i as int));
+            let found = linked(i);
+            assert(linked.ensures((i,),found));
+            if found { return Err(ConfigError::Link(i)); }
+        }
+        if i == 0 {
+            assert(!config_prefix(path@, 0));
+            assert(forall|j:usize| #[trigger] config_prefix(path@,j as int) ==> linked.ensures((j,),false));
+            let file = regular();
+            assert(regular.ensures((),file));
+            return if file { Ok(()) } else { Err(ConfigError::Missing) };
+        }
+        i -= 1;
+    }
 }
 
 /// Native code supplies the platform constants, action structures and syscall results.
@@ -2151,7 +2295,7 @@ mod native {
         Ok(text.trim_end_matches('\n').to_owned())
     }
 
-    // verus-boundary 9527cd1cff30323d80bb9f44221e7608bc10724db86576ada4ecd00dc72342d3 Read config files and jq output. registry_segment and registered_programs check paths and decoded entries.
+    // verus-boundary 16499d170700fb15742980ec56985fe56c11018894f1a6385f7cfd4a583c076b Observe selected filesystem prefixes for inspect_config and decode jq lines or JSON entries at the byte offset selected by program_offset.
     fn programs(
         root: &Path,
         platform: &str,
@@ -2190,29 +2334,23 @@ mod native {
             let (selected, source) = native_registry(root, registry, platform)?;
             (selected, Some(source))
         };
-        if selected
-            .split('/')
-            .any(|segment| !super::registry_segment(segment.as_bytes()))
-        {
-            return fail(format!("Invalid host config path: {selected}"));
-        }
-        let mut relative = Path::new(&selected);
-        while !relative.as_os_str().is_empty() {
-            if root
-                .join(relative)
-                .symlink_metadata()
-                .is_ok_and(|m| m.file_type().is_symlink())
-            {
-                return fail(format!(
-                    "Symbolic link in host config path: {}",
-                    relative.display()
-                ));
+        // '/' is ASCII, so each observed end is a UTF-8 boundary.
+        super::inspect_config(
+            selected.as_bytes(),
+            |end| {
+                root.join(&selected[..end])
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_type().is_symlink())
+            },
+            || root.join(&selected).is_file(),
+        )
+        .map_err(|error| match error {
+            super::ConfigError::Invalid => format!("Invalid host config path: {selected}"),
+            super::ConfigError::Link(end) => {
+                format!("Symbolic link in host config path: {}", &selected[..end])
             }
-            relative = relative.parent().unwrap_or_else(|| Path::new(""));
-        }
-        if !root.join(&selected).is_file() {
-            return fail(format!("Expected a regular host config: {selected}"));
-        }
+            super::ConfigError::Missing => format!("Expected a regular host config: {selected}"),
+        })?;
         let relative = format!("./{selected}");
         if let Some(sites) = commands {
             let output = registry_output(
@@ -2226,11 +2364,7 @@ mod native {
             )?;
             return Ok(output
                 .split('\n')
-                .map(|path| {
-                    path.strip_prefix(".chrono-harness/bin/")
-                        .unwrap_or(path)
-                        .to_owned()
-                })
+                .map(|path| path[super::program_offset(path).unwrap_or(0)..].to_owned())
                 .collect());
         }
         let contents = match original {
@@ -3294,7 +3428,7 @@ mod native {
                 },
             )
         }
-        // verus-boundary e6ab41641c7fbbf5cfed2d80e0b3315010ea4f61ee20126ae5cc6c2b3589f6cf Read the registry and bind via checked_map, executable_name and binding. Supply PATH metadata to command_file and realpath or cat output to shell_bytes.
+        // verus-boundary 39c9741739a76f7b531332f38a156b124ad0131b5a085adc0b26367d432b28c2 Supply registry observations, Unix metadata and command outputs to checked_map, bind_target, binding, command_file and shell_bytes. Perform the link selected by bind_path.
         fn bind(&self) -> Result<()> {
             if !self.plan.bind_registered {
                 return Ok(());
@@ -3370,19 +3504,22 @@ mod native {
                 &self.programs
             };
             super::checked_map(programs, |name| {
-                if !super::executable_name(name.as_bytes()) {
-                    return fail(format!(
-                        "Invalid registered executable: .chrono-harness/bin/{name}"
-                    ));
-                }
                 let destination = bin.join(name);
-                if fs::symlink_metadata(&destination).is_ok_and(|m| !m.file_type().is_symlink()) {
-                    return fail(format!(
-                        "Cannot bind the installed tool over .chrono-harness/bin/{name}"
-                    ));
-                }
+                super::bind_target(name.as_bytes(), || {
+                    fs::symlink_metadata(&destination)
+                        .ok()
+                        .map(|m| m.file_type().is_symlink())
+                })
+                .map_err(|error| match error {
+                    super::BindError::Invalid => {
+                        format!("Invalid registered executable: .chrono-harness/bin/{name}")
+                    }
+                    super::BindError::Occupied => {
+                        format!("Cannot bind the installed tool over .chrono-harness/bin/{name}")
+                    }
+                })?;
                 let recorded = self.work.path().join(format!("{name}.path"));
-                let path = match super::binding(
+                let path: Result<PathBuf> = match super::binding(
                     self.plan.observes_command("verified_path") && recorded.is_file(),
                     name,
                     self.plan.selection == Selection::MiseOverlay,
@@ -3391,12 +3528,10 @@ mod native {
                 ) {
                     super::Binding::Recorded => {
                         use std::os::unix::ffi::OsStringExt;
-                        let bytes = self.external(
-                            "verified_path",
-                            Command::new("cat").arg(recorded),
-                            true,
-                        )?;
-                        PathBuf::from(OsString::from_vec(super::shell_bytes(bytes)))
+                        self.external("verified_path", Command::new("cat").arg(recorded), true)
+                            .map(|bytes| {
+                                PathBuf::from(OsString::from_vec(super::shell_bytes(bytes)))
+                            })
                     }
                     super::Binding::Search => {
                         let search = env::var_os("PATH").unwrap_or_default();
@@ -3404,25 +3539,30 @@ mod native {
                             .map(|dir| dir.join(name))
                             .find(|p| p.is_file())
                             .ok_or_else(|| "missing mise executable".to_owned())?;
-                        located.canonicalize()?
+                        located.canonicalize().map_err(Into::into)
                     }
-                    super::Binding::Verified(path) => path.clone(),
-                    super::Binding::Which => self.which(name, false)?,
+                    super::Binding::Verified(path) => Ok(path.clone()),
+                    super::Binding::Which => self.which(name, false),
                 };
-                if self.plan.observes_command("link") {
-                    self.file_command(
-                        "link",
-                        Command::new("ln")
-                            .arg("-sfn")
-                            .arg(path)
-                            .arg(Path::new(".chrono-harness/bin").join(name)),
-                    )?;
-                    return Ok(());
-                }
-                let link = self.work.path().join("binding");
-                symlink(path, &link)?;
-                fs::rename(&link, destination)?;
-                Ok(())
+                super::bind_path(
+                    path,
+                    self.plan.observes_command("link"),
+                    |path| {
+                        self.file_command(
+                            "link",
+                            Command::new("ln")
+                                .arg("-sfn")
+                                .arg(path)
+                                .arg(Path::new(".chrono-harness/bin").join(name)),
+                        )
+                    },
+                    |path| {
+                        let link = self.work.path().join("binding");
+                        symlink(path, &link)?;
+                        fs::rename(&link, destination)?;
+                        Ok(())
+                    },
+                )
             })
             .map(|_| ())
         }
