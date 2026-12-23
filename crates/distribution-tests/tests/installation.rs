@@ -1195,6 +1195,7 @@ fn installer_maintains_only_its_expired_released_stages() {
     assert!(maintain("0").is_err());
     assert_eq!(maintain("1").unwrap()["removed"], 0);
     assert_eq!(fs::read(working.join("payload-0")).unwrap(), copy);
+    reader.unlock().unwrap();
     drop(reader);
     assert_eq!(maintain("7200").unwrap()["removed"], 0);
     fs::hard_link(&gate, &marker).unwrap();
@@ -1218,9 +1219,17 @@ fn installer_maintains_only_its_expired_released_stages() {
     assert_eq!(maintain("1").unwrap()["removed"], 0);
     assert_eq!(fs::read(waiting.join("payload-0")).unwrap(), copy);
     assert!(marker.exists());
+    // A concurrent fork can share this open file description until exec.
+    // Keep a duplicate so that closing one handle cannot stand in for unlock.
+    let duplicate = active.try_clone().unwrap();
     drop(active);
+    assert_eq!(maintain("1").unwrap()["removed"], 0);
+    assert_eq!(fs::read(waiting.join("payload-0")).unwrap(), copy);
+    assert!(marker.exists());
+    duplicate.unlock().unwrap();
     assert_eq!(maintain("1").unwrap()["removed"], 1);
     assert!(!waiting.exists() && !marker.exists());
+    drop(duplicate);
 
     fs::write(&marker, b"another owner").unwrap();
     assert!(
