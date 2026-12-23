@@ -746,7 +746,7 @@ mod native {
         )
     }
     /// Combine explicitly supplied, matching platform packages; no directory discovery.
-    // verus-boundary f1468f9a6a823283ff3f00b7d5d9d2249a03ffe036719baa2dbece56799eb478 Read and copy platform packages admitted by admit_assembly_source and platform_available before publish_assembly.
+    // verus-boundary 510857fb412ae95b15db9b75a5789d8cc6f3f4b8928ac1d3704f435a2d29d7b9 Read source declarations and stage member bytes under accept_platform before publish_assembly.
     fn assemble(
         inputs: &[PathBuf],
         out: &Path,
@@ -793,18 +793,18 @@ mod native {
                 platforms: BTreeMap::new(),
             });
             for (p, members) in r.platforms {
-                asset_identity::require(
-                    asset_identity::platform_available(&c.platforms, &p),
-                    || format!("duplicate platform: {p}"),
-                )?;
-                for a in members.values() {
-                    let from = member_path(dir, &a.file)?;
-                    require_regular_file(&from)?;
-                    let staged = stage.path().join(&a.file);
-                    fs::copy(from, &staged).map_err(|e| e.to_string())?;
-                    verify(&staged, a)?;
+                if let Some(duplicate) = asset_identity::accept_platform(&mut c.platforms, p, || {
+                    for a in members.values() {
+                        let from = member_path(dir, &a.file)?;
+                        require_regular_file(&from)?;
+                        let staged = stage.path().join(&a.file);
+                        fs::copy(from, &staged).map_err(|e| e.to_string())?;
+                        verify(&staged, a)?;
+                    }
+                    Ok::<_, String>(members)
+                })? {
+                    return Err(format!("duplicate platform: {duplicate}"));
                 }
-                c.platforms.insert(p, members);
             }
         }
         let mut r = combined.unwrap();
@@ -839,7 +839,7 @@ mod native {
             inspect(&path, "release.json".into())
         }
 
-        // verus-boundary 53e67df853d4cfa803904caa30cb083140b4843e1ea5b8504c6827bb85ed1a3f Read platform object sections for native_release_protocol and write the shell installer in publish_assembly.
+        // verus-boundary 44712c34d9d99fbf79e7441a51ee3d31902d6439d745e8dc2a494268645cfd8c Read each installer section for record_protocol in sorted lock order and write the launcher for publish_assembly.
         fn launcher(&mut self) -> Result<Asset> {
             let members = self
                 .release
@@ -857,7 +857,7 @@ mod native {
                 &members,
             )?;
             use object::{Object, ObjectSection};
-            let mut native = BTreeSet::new();
+            let mut native = Vec::new();
             for (platform, installer) in &lock.installers {
                 let image =
                     fs::File::open(self.stage.join(&installer.file)).map_err(|e| e.to_string())?;
@@ -868,12 +868,11 @@ mod native {
                 let section = file
                     .section_by_name(".chrono_launch")
                     .or_else(|| file.section_by_name("__chrono_launch"));
-                if section
-                    .and_then(|s| s.data().ok())
-                    .is_some_and(asset_identity::native_release_protocol)
-                {
-                    native.insert(platform.clone());
-                }
+                asset_identity::record_protocol(
+                    &mut native,
+                    platform,
+                    section.and_then(|s| s.data().ok()),
+                );
             }
             let path = self.stage.join("install.sh");
             launcher(&path, &lock, None, &native)?;
@@ -1091,23 +1090,13 @@ mod native {
         cases.join("\n")
     }
 
-    // verus-boundary 3e7604f5c49d3992a275f89ef33a51d54e0c544b0c24d5f7a7400678c182e8e4 Encode the append and default flags returned by adopt_arguments as shell commands.
+    // verus-boundary cb49e697fe3635a13d0357022f667348575fa76479d274a710680172ab3f2aba Render the four case labels around the exact shell fragments returned by adoption_commands.
     fn adoption_cases() -> String {
         let mut cases = Vec::new();
         for replace in [false, true] {
             for (label, explicit) in [("", false), ("supplied", true)] {
-                let (append, defaults) = asset_identity::adopt_arguments(replace, explicit);
-                let mut ops = Vec::new();
-                if append {
-                    ops.push(r#"set -- "$@" --replace"#);
-                }
-                if defaults {
-                    ops.push("tools=$default_tools");
-                }
-                if ops.is_empty() {
-                    ops.push(":");
-                }
-                cases.push(format!("        {replace}:{label}) {} ;;", ops.join("; ")));
+                let ops = asset_identity::adoption_commands(replace, explicit);
+                cases.push(format!("        {replace}:{label}) {ops} ;;"));
             }
         }
         cases.join("\n")
@@ -1126,12 +1115,12 @@ mod native {
     }
 
     /// Generate a launcher from validated declarations; the shell never parses JSON.
-    // verus-boundary 204eb3bb634a04c8378ba45d15e957f7d5939afd6acfaef2467947a62e9c9476 Render and chmod POSIX source using release_protocol, launcher_steps and the verified argument and integrity tables.
+    // verus-boundary 7b6518fa32dc35860ac1b6ae88a1f65e441c3d7780f3fa8384d5339e68e0df5e Quote the dispatch_plan platform guard, render launcher_steps and argument and integrity tables, then write and chmod the POSIX source.
     fn launcher(
         path: &Path,
         l: &Lock,
         bound_lock: Option<&Asset>,
-        native: &BTreeSet<String>,
+        native: &[&str],
     ) -> Result<()> {
         lock(l)?;
         let (kind, location, curl) = match &l.source {
@@ -1208,11 +1197,8 @@ mod native {
         --output "$2" --url "${source_location%/}/$1""#,
                 ),
             };
-        let protocol = asset_identity::release_protocol(
-            bound_lock.is_some(),
-            native.len(),
-            l.installers.len(),
-        );
+        let (protocol, guard) =
+            asset_identity::dispatch_plan(bound_lock.is_some(), native, l.installers.len());
         use asset_identity::ReleaseProtocol;
         let native_command = r#""$installer" launch-release-v1 "$host_root" "$bootstrap_tmp" "$source_kind" "$source_location" "$curl" "$manifest_sha256" "$manifest_size" "$replace" "$default_tools" $tools"#;
         let steps = match protocol {
@@ -1221,7 +1207,7 @@ mod native {
                 format!("    prepare_installer\n    set -f\n    {native_command}")
             }
             ReleaseProtocol::Mixed => {
-                let platforms = native
+                let platforms = guard
                     .iter()
                     .map(|p| shell_quote(p))
                     .collect::<Vec<_>>()
@@ -1434,7 +1420,7 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary 6ec34cb76f8987b37b9c7ba511b1a6a5350777e7057463ab0e2659fe806d667c Write the staged lock and launcher and compare filesystem bytes in checked_map order with compare_adoption and same_adoption_contents before publish_install.
+    // verus-boundary f784085a666f69080174baa9dfe2c4b1d9a5bedffee94da61ebf913569ce55d1 Write the staged lock and launcher and compare filesystem bytes in checked_map order with compare_adoption and same_adoption_contents before publish_install.
     pub fn adopt(
         root: &Path,
         manifest: &Path,
@@ -1453,7 +1439,7 @@ mod native {
             &stage.path().join("launcher"),
             &l,
             Some(&bound_lock),
-            &BTreeSet::new(),
+            &[],
         )?;
         let entries: Vec<(PathBuf, String)> = vec![
             (stage.path().join("lock"), LOCK_PATH.into()),

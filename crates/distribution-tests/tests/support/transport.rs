@@ -243,6 +243,9 @@ fn main() {
         assert_eq!(args.len(), 17);
         assert_eq!(Path::new(&args[14]), Path::new(&path));
     }
+    if env::var("CHRONO_FIXTURE_FAIL_MEMBER").as_deref() == Ok(member) {
+        process::exit(37);
+    }
     if let Ok(code) = env::var("CHRONO_FIXTURE_CURL_FAILURE") {
         process::exit(code.parse().unwrap());
     }

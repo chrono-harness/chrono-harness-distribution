@@ -3,7 +3,7 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
-use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
+use vstd::{prelude::*, std_specs::cmp::OrdSpec, string::StringSliceAdditionalSpecFns};
 
 #[cfg(verus_keep_ghost)]
 #[path = "main.rs"]
@@ -151,6 +151,19 @@ pub fn native_release_protocol(bytes: &[u8]) -> (selected: bool)
     same_adoption_contents(bytes, "launch-release-v1".as_bytes())
 }
 
+/// The lock supplies distinct platform keys in order. Borrow just the keys
+/// whose own installer section declares the complete handoff protocol.
+pub fn record_protocol<'a>(native: &mut Vec<&'a str>, key: &'a str, section: Option<&[u8]>)
+    ensures final(native)@ == if section matches Some(bytes)
+        && bytes@ == "launch-release-v1".spec_bytes() {
+        old(native)@.push(key)
+    } else { old(native)@ },
+{
+    if let Some(bytes) = section {
+        if native_release_protocol(bytes) { native.push(key); }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LaunchStep { FetchManifest, Regular, Size, Digest, Adopt, Install }
 
@@ -175,6 +188,22 @@ pub fn release_protocol(locked: bool, modern: usize, platforms: usize) -> (mode:
     if locked || modern == 0 { ReleaseProtocol::Legacy }
     else if modern == platforms { ReleaseProtocol::Native }
     else { ReleaseProtocol::Mixed }
+}
+
+/// Only a mixed launcher renders a platform guard. Keep the actual keys
+/// attached to the count, including when two releases have equal counts.
+pub fn dispatch_plan<'a>(locked: bool, native: &'a [&'a str], total: usize)
+    -> (plan: (ReleaseProtocol, &'a [&'a str]))
+    ensures (plan.0 is Legacy) == (locked || native.len() == 0),
+        (plan.0 is Native) == (!locked && native.len() > 0 && native.len() == total),
+        (plan.0 is Mixed) == (!locked && native.len() > 0 && native.len() != total),
+        if plan.0 is Mixed { plan.1@ == native@ } else { plan.1.len() == 0 },
+{
+    let mode = release_protocol(locked, native.len(), total);
+    match mode {
+        ReleaseProtocol::Mixed => (mode, native),
+        _ => (mode, &[]),
+    }
 }
 
 pub fn launcher_steps(bound_lock: bool) -> (steps: [&'static str; 3])
@@ -1091,6 +1120,22 @@ pub fn adopt_arguments(replace: bool, supplied_tools: bool) -> (selection: (bool
     ensures selection == (replace,!supplied_tools),
 { (replace,!supplied_tools) }
 
+/// Preserve the existing source arguments. Append replacement before the
+/// ordered --tool loop and select defaults only for an empty selection.
+pub fn adoption_commands(replace: bool, explicit: bool) -> (ops: &'static str)
+    ensures ops@ == if replace {
+        if explicit { "set -- \"$@\" --replace"@ }
+        else { "set -- \"$@\" --replace; tools=$default_tools"@ }
+    } else if explicit { ":"@ } else { "tools=$default_tools"@ },
+{
+    match adopt_arguments(replace, explicit) {
+        (true, true) => "set -- \"$@\" --replace; tools=$default_tools",
+        (true, false) => "set -- \"$@\" --replace",
+        (false, true) => "tools=$default_tools",
+        (false, false) => ":",
+    }
+}
+
 #[derive(Clone,Copy)]
 pub enum IntegrityStep { Regular, Size, Digest }
 pub fn integrity_steps() -> (checks: [IntegrityStep;3])
@@ -1457,6 +1502,36 @@ pub fn platform_available<K: Ord, V>(platforms: &std::collections::BTreeMap<K, V
 {
     broadcast use vstd::std_specs::btree::lemma_btree_map_contains_key_ensures_if_obeys_cmp_concrete_eq;
     !platforms.contains_key(platform)
+}
+
+/// Compare by the map's ordering, not allocation identity. Return an occupied
+/// key for the diagnostic. Only a successfully staged table enters the map.
+pub fn accept_platform<K: Ord, V, E, F: FnOnce() -> Result<V, E>>(
+    platforms: &mut std::collections::BTreeMap<K, V>, key: K, stage: F,
+) -> (result: Result<Option<K>, E>)
+    requires vstd::laws_cmp::obeys_cmp::<K>(),
+        vstd::std_specs::btree::btree_map_inv(old(platforms)), stage.requires(()),
+    ensures vstd::std_specs::btree::btree_map_inv(final(platforms)),
+        if exists|k:K| #[trigger] old(platforms)@.contains_key(k) && key.cmp_spec(&k) is Equal {
+            &&& final(platforms)@ == old(platforms)@
+            &&& result == Ok::<Option<K>,E>(Some(key))
+        } else {
+            match result {
+                Err(e) => final(platforms)@ == old(platforms)@ && stage.ensures((), Err(e)),
+                Ok(Some(_)) => false,
+                Ok(None) => exists|v:V| #[trigger] stage.ensures((), Ok(v))
+                    && final(platforms)@ == old(platforms)@.insert(key, v),
+            }
+        },
+{
+    if !platform_available(platforms, &key) {
+        return Ok(Some(key));
+    }
+    let staged = stage();
+    assert(stage.ensures((), staged));
+    let members = staged?;
+    platforms.insert(key, members);
+    Ok(None)
 }
 
 pub enum PublicationStep<A, E> {

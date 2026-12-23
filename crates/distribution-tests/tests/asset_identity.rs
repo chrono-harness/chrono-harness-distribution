@@ -1353,6 +1353,46 @@ fn occupied_platforms_are_rejected() {
     expect(policy::platform_available(&platforms, &3));
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn platform_admission_keeps_the_first_table_and_the_original_error() {
+    let mut map = std::collections::BTreeMap::<u64,u8>::new();
+    let failed = policy::accept_platform(&mut map, 2u64,
+        || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(9) { Err(9) });
+    expect(matches!(failed, Err(9)));
+    let stored = policy::accept_platform(&mut map, 2u64,
+        || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(17) { Ok(17) });
+    expect(matches!(stored, Ok(None)));
+    assert(map@.contains_key(2u64));
+    assert(map@[2u64] == 17);
+    let again = policy::accept_platform(&mut map, 2u64, || Ok::<u8,u8>(23));
+    expect(matches!(again, Ok(Some(2))));
+    assert(map@[2u64] == 17);
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn dispatch_uses_each_exact_declaration_in_lock_order() {
+    use policy::{dispatch_plan, record_protocol, ReleaseProtocol::*};
+    let mut native = Vec::new();
+    proof {
+        reveal_strlit("launch-release-v1");
+        reveal_strlit("launch-release-v1x");
+        vstd::utf8::encode_utf8_decode_utf8("launch-release-v1"@);
+        vstd::utf8::encode_utf8_decode_utf8("launch-release-v1x"@);
+        assert("launch-release-v1".spec_bytes() != "launch-release-v1x".spec_bytes());
+    }
+    record_protocol(&mut native, "a", Some("launch-release-v1".as_bytes()));
+    record_protocol(&mut native, "b", None);
+    record_protocol(&mut native, "c", Some("launch-release-v1x".as_bytes()));
+    record_protocol(&mut native, "d", Some("launch-release-v1".as_bytes()));
+    let (mode, keys) = dispatch_plan(false, &native, 4);
+    expect(mode matches Mixed);
+    expect(keys.len() == 2 && policy::same_text(keys[0],"a") && policy::same_text(keys[1],"d"));
+    let (mode, keys) = dispatch_plan(false, &native, 2);
+    expect(mode matches Native && keys.is_empty());
+    let (mode, keys) = dispatch_plan(true, &native, 2);
+    expect(mode matches Legacy && keys.is_empty());
+}
+
 /// One field at a time and simultaneous failures exercise both value and precedence.
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn platform_assembly_preserves_source_and_first_error() {
