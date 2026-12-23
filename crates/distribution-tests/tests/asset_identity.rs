@@ -344,6 +344,27 @@ fn maintenance_respects_the_gate_and_only_counts_removals() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn stage_observations_preserve_the_first_error_and_skip_irrelevant_reads() {
+    use policy::{stage_directory, stage_owner};
+    assert_eq!(
+        stage_directory::<u8, _>(false, 3, || panic!("not a directory")),
+        Ok(false)
+    );
+    assert_eq!(stage_directory(true, 3, || Err(7)), Err(7));
+    for (age, eligible) in [(None, false), (Some(2), false), (Some(3), true)] {
+        assert_eq!(stage_directory::<u8, _>(true, 3, || Ok(age)), Ok(eligible));
+    }
+    let missing = |code: &u8| *code == 2;
+    let skip = |_: u8| -> Result<bool, u8> { panic!("no marker to compare") };
+    assert_eq!(stage_owner(Err(2), missing, skip), Ok(false));
+    assert_eq!(stage_owner(Err(13), missing, skip), Err(13));
+    assert_eq!(stage_owner(Ok(5), missing, |id| Ok(id == 5)), Ok(true));
+    assert_eq!(stage_owner(Ok(6), missing, |id| Ok(id == 5)), Ok(false));
+    assert_eq!(stage_owner(Ok(5), missing, |_| Err(9)), Err(9));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn maintenance_uses_the_entire_raw_name() {
     use policy::{CleanupEntry, cleanup_entry, stage_name};
     for name in ["payload-0", "backup-19", "lock", "launcher", "release.json"] {
@@ -1220,6 +1241,18 @@ fn cleanup_names_require_the_original_stage_and_member_alphabets() {
     expect(!removable_stage_member(true, false, Some(&[48, 58])));
     expect(!removable_stage_member(true, false, Some(&[47, 57])));
     expect(!removable_stage_member(true, false, Some(&[48, 200])));
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn stage_lease_requires_the_actual_acquired_file() {
+    use policy::{StageLock,retain_stage_lease};
+    let mut held: Option<u8> = None;
+    let busy = retain_stage_lease::<u8,u8>(&mut held,StageLock::Busy);
+    expect(matches!(busy,Ok(false)) && held.is_none());
+    let failed = retain_stage_lease(&mut held,StageLock::Failed(17u8));
+    expect(matches!(failed,Err(17)) && held.is_none());
+    let acquired = retain_stage_lease::<u8,u8>(&mut held,StageLock::Acquired(9));
+    expect(matches!(acquired,Ok(true)) && matches!(held,Some(9)));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]

@@ -744,6 +744,62 @@ pub fn install_stage_expired(keep: u64, elapsed: Option<u64>) -> (ready: bool)
     match elapsed {Some(age) => age >= keep, None => false}
 }
 
+/// Only a directory needs an age observation. A future timestamp gives no age.
+pub fn stage_directory<E,F>(directory: bool, keep: u64, age: F) -> (out: Result<bool,E>)
+    where F: FnOnce() -> Result<Option<u64>,E>,
+    requires directory ==> age.requires(()),
+    ensures if !directory { out == Ok::<bool,E>(false) } else {
+        exists|r: Result<Option<u64>,E>| #[trigger] age.ensures((),r) && match r {
+            Err(e) => out == Err::<bool,E>(e),
+            Ok(elapsed) => out == Ok::<bool,E>(elapsed is Some && elapsed->Some_0 >= keep),
+        }
+    },
+{
+    if !directory { return Ok(false); }
+    let elapsed = age();
+    assert(age.ensures((),elapsed));
+    Ok(install_stage_expired(keep,elapsed?))
+}
+
+pub enum StageLock<T,E> { Acquired(T), Busy, Failed(E) }
+
+/// Continue to the marker check only while holding the acquired file.
+pub fn retain_stage_lease<T,E>(slot: &mut Option<T>, lock: StageLock<T,E>)
+    -> (out: Result<bool,E>)
+    ensures match lock {
+        StageLock::Acquired(file) => *final(slot) == Some(file) && out == Ok::<bool,E>(true),
+        StageLock::Busy => *final(slot) == *old(slot) && out == Ok::<bool,E>(false),
+        StageLock::Failed(e) => *final(slot) == *old(slot) && out == Err::<bool,E>(e),
+    },
+{
+    match lock {
+        StageLock::Acquired(file) => { *slot = Some(file); Ok(true) }
+        StageLock::Busy => Ok(false),
+        StageLock::Failed(e) => Err(e),
+    }
+}
+
+/// A missing prepared marker protects interrupted publication and its backups.
+pub fn stage_owner<T,E,M,F>(marker: Result<T,E>, missing: M, compare: F)
+    -> (out: Result<bool,E>)
+    where M: FnOnce(&E) -> bool, F: FnOnce(T) -> Result<bool,E>,
+    requires forall|e: &E| missing.requires((e,)), forall|t:T| compare.requires((t,)),
+    ensures match marker {
+        Ok(t) => compare.ensures((t,),out),
+        Err(e) => exists|absent:bool| #[trigger] missing.ensures((&e,),absent)
+            && out == if absent { Ok::<bool,E>(false) } else { Err(e) },
+    },
+{
+    match marker {
+        Ok(t) => compare(t),
+        Err(e) => {
+            let absent = missing(&e);
+            assert(missing.ensures((&e,),absent));
+            if absent { Ok(false) } else { Err(e) }
+        },
+    }
+}
+
 pub fn launcher_word(raw: &str) -> (option: LauncherOption)
     ensures (option is Host) == (raw@ == "--host-root"@),
         (option is Tool) == (raw@ == "--tool"@),
