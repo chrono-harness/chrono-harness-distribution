@@ -793,16 +793,18 @@ mod native {
                 platforms: BTreeMap::new(),
             });
             for (p, members) in r.platforms {
-                if let Some(duplicate) = asset_identity::accept_platform(&mut c.platforms, p, || {
-                    for a in members.values() {
-                        let from = member_path(dir, &a.file)?;
-                        require_regular_file(&from)?;
-                        let staged = stage.path().join(&a.file);
-                        fs::copy(from, &staged).map_err(|e| e.to_string())?;
-                        verify(&staged, a)?;
-                    }
-                    Ok::<_, String>(members)
-                })? {
+                if let Some(duplicate) =
+                    asset_identity::accept_platform(&mut c.platforms, p, || {
+                        for a in members.values() {
+                            let from = member_path(dir, &a.file)?;
+                            require_regular_file(&from)?;
+                            let staged = stage.path().join(&a.file);
+                            fs::copy(from, &staged).map_err(|e| e.to_string())?;
+                            verify(&staged, a)?;
+                        }
+                        Ok::<_, String>(members)
+                    })?
+                {
                     return Err(format!("duplicate platform: {duplicate}"));
                 }
             }
@@ -1115,13 +1117,8 @@ mod native {
     }
 
     /// Generate a launcher from validated declarations; the shell never parses JSON.
-    // verus-boundary 7b6518fa32dc35860ac1b6ae88a1f65e441c3d7780f3fa8384d5339e68e0df5e Quote the dispatch_plan platform guard, render launcher_steps and argument and integrity tables, then write and chmod the POSIX source.
-    fn launcher(
-        path: &Path,
-        l: &Lock,
-        bound_lock: Option<&Asset>,
-        native: &[&str],
-    ) -> Result<()> {
+    // verus-boundary 6e5c8987d79fc94d2964a676314fbb34c796bb13876acb165659f25b77328f0d Quote the dispatch_plan platform guard, render launcher_steps and argument and integrity tables, then write and chmod the POSIX source.
+    fn launcher(path: &Path, l: &Lock, bound_lock: Option<&Asset>, native: &[&str]) -> Result<()> {
         lock(l)?;
         let (kind, location, curl) = match &l.source {
             Source::Directory { path } => (
@@ -1420,7 +1417,7 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary f784085a666f69080174baa9dfe2c4b1d9a5bedffee94da61ebf913569ce55d1 Write the staged lock and launcher and compare filesystem bytes in checked_map order with compare_adoption and same_adoption_contents before publish_install.
+    // verus-boundary b35f9b0614797a35998ee1016953ff379eb1b2bf79b9fbd833628bfa636f238e Write the staged lock and launcher and compare filesystem bytes in checked_map order with compare_adoption and same_adoption_contents before publish_install.
     pub fn adopt(
         root: &Path,
         manifest: &Path,
@@ -1435,12 +1432,7 @@ mod native {
         let stage = guard.stage()?;
         write(&stage.path().join("lock"), &l)?;
         let bound_lock = inspect(&stage.path().join("lock"), "distribution.json".into())?;
-        launcher(
-            &stage.path().join("launcher"),
-            &l,
-            Some(&bound_lock),
-            &[],
-        )?;
+        launcher(&stage.path().join("launcher"), &l, Some(&bound_lock), &[])?;
         let entries: Vec<(PathBuf, String)> = vec![
             (stage.path().join("lock"), LOCK_PATH.into()),
             (stage.path().join("launcher"), BOOTSTRAP_PATH.into()),
