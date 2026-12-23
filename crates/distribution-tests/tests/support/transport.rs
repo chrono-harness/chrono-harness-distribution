@@ -370,9 +370,24 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             use std::io::Read;
             let mut input = Vec::new();
             io::stdin().read_to_end(&mut input).unwrap();
-            println!("{}  -", hex::encode(Sha256::digest(input)));
+            let digest = hex::encode(Sha256::digest(input));
+            match env::var("FIXTURE_SUM_FORMAT").as_deref() {
+                Ok("tab") => println!("{digest}\t -"),
+                Ok("bare") => print!("{digest}\n\n"),
+                Ok("failed") => {
+                    println!("{digest}  -");
+                    eprintln!("read failed");
+                    process::exit(17);
+                }
+                _ => println!("{digest}  -"),
+            }
         }
-        ("cat", [path]) => io::stdout().write_all(&fs::read(path).unwrap()).unwrap(),
+        ("cat", [path]) => {
+            io::stdout().write_all(&fs::read(path).unwrap()).unwrap();
+            if env::var_os("FIXTURE_CAT_LF").is_some() {
+                print!("\n\n");
+            }
+        }
         ("uname", ["-s"]) => print!(
             "{}",
             env::var("FIXTURE_UNAME_S").unwrap_or_else(|_| if cfg!(target_os = "macos") {
@@ -632,7 +647,14 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 fs::write(input, b"changed during installation").unwrap();
             }
         }
-        ("mise", ["-C", _, "which", command]) => println!("{}", fixture.join(command).display()),
+        ("mise", ["-C", _, "which", command]) => {
+            if let Some(bytes) = env::var_os("FIXTURE_WHICH_OUTPUT") {
+                assert_eq!(*command, "fixture");
+                io::stdout().write_all(bytes.as_encoded_bytes()).unwrap();
+            } else {
+                println!("{}", fixture.join(command).display());
+            }
+        }
         ("mise", ["which", command]) => {
             println!("{}", fixture.join("ambient").join(command).display())
         }
