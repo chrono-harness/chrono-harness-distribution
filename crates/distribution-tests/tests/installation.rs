@@ -2011,7 +2011,23 @@ fn mise_receipt_tracks_the_installed_request_and_pins_until_publication() {
         assert_eq!(fs::read(&receipt).unwrap(), b"previous selection");
         fs::write(path, original).unwrap();
     }
+    let original = fs::read(&request).unwrap();
+    let result = cmd
+        .env("FIXTURE_DISABLED", r#"["http:fixture"]"#)
+        .env("CHRONO_CHANGE_MISE_INPUT", &request)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(
+        result.stderr,
+        b"Installation inputs changed before publication.\n"
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), b"previous selection");
+    fs::write(&request, original).unwrap();
     let result = cmd.env_remove("CHRONO_CHANGE_MISE_INPUT").output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!receipt.exists());
+    let result = cmd.env_remove("FIXTURE_DISABLED").output().unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(fs::read_to_string(&receipt).unwrap(), expected);
 }
@@ -2258,6 +2274,52 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
         record("fixture", "1.2.3") + &record("profile", "2.1.0-alpha.1")
     );
     let prior = fs::read(&receipt).unwrap();
+    // Scratch cleanup uses rm -rf. Only the selected file and the legacy
+    // projection may be touched by the publication commands below.
+    let operations = |calls: &[(String, Vec<String>)]| {
+        calls
+            .iter()
+            .filter_map(|(name, args)| {
+                if !matches!(name.as_str(), "mv" | "rm") || args.first()?.as_str() != "-f" {
+                    return None;
+                }
+                let file = Path::new(&args[1]).file_name().unwrap().to_str().unwrap();
+                Some(format!("{name} {file}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    fs::write(&legacy, b"old overlay").unwrap();
+    fs::write(&receipt, b"old receipt").unwrap();
+    let (calls, stderr) = run(&[("FIXTURE_FAIL_PUBLISH", "1")], 23);
+    assert_eq!(stderr, b"receipt publication failed\n");
+    assert_eq!(operations(&calls), ["mv versions.toml"]);
+    assert_eq!(fs::read(&receipt).unwrap(), b"old receipt");
+    assert_eq!(fs::read(&legacy).unwrap(), b"old overlay");
+    let (calls, stderr) = run(
+        &[("FIXTURE_FAIL_REMOVE", "zz-chrono-harness-resolved.toml")],
+        24,
+    );
+    assert_eq!(stderr, b"selection removal failed\n");
+    assert_eq!(
+        operations(&calls),
+        ["mv versions.toml", "rm zz-chrono-harness-resolved.toml"]
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    assert_eq!(fs::read(&legacy).unwrap(), b"old overlay");
+    let disabled = ("FIXTURE_DISABLED", r#"["http:fixture","http:profile"]"#);
+    let (calls, stderr) = run(&[disabled, ("FIXTURE_FAIL_REMOVE", "versions.toml")], 24);
+    assert_eq!(stderr, b"selection removal failed\n");
+    assert_eq!(operations(&calls), ["rm versions.toml"]);
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    assert_eq!(fs::read(&legacy).unwrap(), b"old overlay");
+    let (calls, stderr) = run(&[disabled], 0);
+    assert!(stderr.is_empty());
+    assert_eq!(
+        operations(&calls),
+        ["rm versions.toml", "rm zz-chrono-harness-resolved.toml"]
+    );
+    assert!(!receipt.exists());
+    assert!(!legacy.exists());
     // An absent executable permits public lookups. A non-executable entry
     // on the same isolated PATH must fail before any release API request.
     let (anonymous, stderr) = run(&[], 0);

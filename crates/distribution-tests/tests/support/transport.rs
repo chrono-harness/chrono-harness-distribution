@@ -427,6 +427,12 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             println!("{}", dir.display());
         }
         ("rm", ["-f", path]) => {
+            if let Some(target) = env::var_os("FIXTURE_FAIL_REMOVE") {
+                if Path::new(path).file_name() == Some(target.as_os_str()) {
+                    eprintln!("selection removal failed");
+                    process::exit(24);
+                }
+            }
             if let Err(e) = fs::remove_file(path) {
                 assert_eq!(e.kind(), io::ErrorKind::NotFound);
             }
@@ -447,11 +453,14 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        ("mv", ["-f", from, dir]) => fs::rename(
-            from,
-            Path::new(dir).join(Path::new(from).file_name().unwrap()),
-        )
-        .unwrap(),
+        ("mv", ["-f", from, dir]) => {
+            let file = Path::new(from).file_name().unwrap();
+            if file == "versions.toml" && env::var_os("FIXTURE_FAIL_PUBLISH").is_some() {
+                eprintln!("receipt publication failed");
+                process::exit(23);
+            }
+            fs::rename(from, Path::new(dir).join(file)).unwrap();
+        }
         ("ln", ["-sfn", from, to]) => {
             let to = Path::new(to);
             if to.symlink_metadata().is_ok() {
