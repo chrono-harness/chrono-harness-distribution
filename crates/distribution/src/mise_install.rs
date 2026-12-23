@@ -72,6 +72,35 @@ pub fn component_asset(parts:Option<(&[u8],&[u8])>, digest:Option<&[u8]>, fresh:
     }
 }
 
+enum ToolError { Name, Platform, Repository, Asset }
+
+/// A plain Action uses its own recipe. A historical replay additionally
+/// requires a matching repository and a valid, fresh component asset.
+fn append_tool<'a,T>(selected: &mut Vec<(&'a str, T)>, name: &'a str,
+    asset: Option<T>, registered: bool, release: Option<bool>) -> (out: Result<(), ToolError>)
+    ensures
+        if !spec_component_name(name.spec_bytes()) { out matches Err(ToolError::Name) }
+        else if asset is None { out matches Err(ToolError::Platform) }
+        else if registered && release is None { out matches Err(ToolError::Repository) }
+        else if registered && release == Some(false) { out matches Err(ToolError::Asset) }
+        else { out is Ok },
+        if out is Ok {
+            asset is Some && final(selected)@ == old(selected)@.push((name,asset.unwrap()))
+        } else { final(selected)@ == old(selected)@ },
+{
+    if !component_name(name.as_bytes()) { return Err(ToolError::Name); }
+    let Some(value) = asset else { return Err(ToolError::Platform); };
+    if registered {
+        match release {
+            None => return Err(ToolError::Repository),
+            Some(false) => return Err(ToolError::Asset),
+            Some(true) => (),
+        }
+    }
+    selected.push((name,value));
+    Ok(())
+}
+
 pub fn output_binding(expression:Option<&String>, expected:&String) -> (valid:bool)
     ensures valid == (expression matches Some(s) && s@ == expected@),
 { match expression { Some(s) => s.as_str() == expected.as_str(), None => false } }
@@ -608,6 +637,23 @@ pub fn diagnostic(message: String) -> (out: Failure)
     ensures out.status == 1, out.message == Some(message),
 {
     Failure { status: 1, message: Some(message) }
+}
+
+fn action_setting<E>(key: &str, observed: Result<String,E>) -> (out: Result<String,Failure>)
+    ensures match observed {
+        Ok(value) => out == Ok::<String,Failure>(value),
+        Err(_) => out matches Err(e) && e.status == 1
+            && (e.message matches Some(text) && text@ == "missing "@ + key@),
+    },
+{
+    match observed {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            let mut text = "missing ".to_string();
+            text.push_str(key);
+            Err(diagnostic(text))
+        }
+    }
 }
 
 fn registry_failure(message: String) -> (out: Failure)
@@ -2954,41 +3000,18 @@ mod native {
         checksum: String,
     }
 
-    /// Keep the declared installation order, including a primary tool followed by its companion.
+    /// Use the same ordered map adapter as the host registry. Sorting the
+    /// declaration keys could move a companion ahead of its primary tool.
+    #[serde_with::serde_as]
     #[derive(Deserialize)]
     struct ActionPin {
-        #[serde(deserialize_with = "ordered_action_tools")]
-        tools: Vec<ActionTool>,
-    }
-    // verus-boundary 601cc8b04b3d42cdd7433c2a91b13ae6c51b7df495511bc2350018d28a2918b2 Supply serde's ordered map visitor when decoding action tool declarations.
-    fn ordered_action_tools<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Vec<ActionTool>, D::Error> {
-        struct Tools;
-        impl<'de> serde::de::Visitor<'de> for Tools {
-            type Value = Vec<ActionTool>;
-            // verus-boundary ee415cacf39c9e4b55a29e881d270de0696cc610b21768095a662e524f2752ea Write the expected TOML map type into serde's diagnostic formatter.
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an ordered table of component tools")
-            }
-            // verus-boundary 6d2ed6231343d98b5982684375286705f83bc6e2ea45a109d114d41913439194 Obtain map entries through serde MapAccess in their wire order and propagate decode failures.
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut tools = Vec::new();
-                while let Some((_, row)) = map.next_entry::<String, ActionTool>()? {
-                    tools.push(row);
-                }
-                Ok(tools)
-            }
-        }
-        deserializer.deserialize_map(Tools)
+        #[serde_as(as = "serde_with::Map<_, _>")]
+        tools: Vec<(String, ActionTool)>,
     }
 
-    // verus-boundary d5f74fda9347626c66dd65e62deecc9bc71e254b4793a8119247de95d79fc7df Read the named environment variable and report missing or non-Unicode input.
+    // verus-boundary 82d980caa70a79af6f143d20ffae607a56a005b9201463834f6e991d156db0f6 Supply the OS variable read, including missing or non-Unicode input, to action_setting.
     fn action_env(key: &str) -> Result<String> {
-        env::var(key).map_err(|_| Failure::from(format!("missing {key}")))
+        super::action_setting(key, env::var(key))
     }
 
     // verus-boundary d816c05bbd7f81385af2f90cbd2e31c8d907b9c2f1c8bce5beca9ce63d90131c Read runner environment variables and translate action_platform to the recipe key or unsupported diagnostic.
@@ -3010,7 +3033,7 @@ mod native {
         Ok(platform)
     }
 
-    // verus-boundary b6cc989153a20bd11d1592eb4f19685b478eea2ccf4693ee07d7b51ed1b5ab3c Read ordered TOML assets, fetch files through checked_map and apply component_asset, digest_matches and selected_executable.
+    // verus-boundary aca09559f36154fffb39131711bc6ba0598c5d8542f97449d07c0a57ad66d343 Supply ordered TOML, platform lookup, prefix and set membership to component_asset and append_tool. Bind checked_map, digest_matches and selected_executable to real files.
     fn install_action_program(
         program: &str,
         contents: &str,
@@ -3019,35 +3042,39 @@ mod native {
     ) -> Result<(PathBuf, bool)> {
         use std::os::unix::fs::PermissionsExt;
         let recipe: ActionPin = toml::from_str(contents).map_err(|e| e.to_string())?;
+        use super::ToolError;
+        let prefix = repository.map(|repo| format!("https://github.com/{repo}/releases/download/"));
         let mut binaries = BTreeSet::new();
         let mut selected = Vec::new();
-        for row in recipe.tools {
-            if !asset_identity::valid_name(row.bin.as_bytes()) {
-                return fail(format!("invalid release name: {:?}", row.bin));
-            }
-            let asset = row
-                .platforms
-                .into_iter()
-                .find(|(name, _)| name == platform)
-                .map(|(_, value)| value)
-                .ok_or_else(|| format!("{} has no fixed release asset for {platform}", row.bin))?;
-            if let Some(repository) = repository {
-                let release = format!("https://github.com/{repository}/releases/download/");
-                let suffix = asset
-                    .url
-                    .strip_prefix(&release)
-                    .ok_or("asset outside its registered release repository".to_owned())?;
-                if !super::component_asset(
+        for (_, row) in &recipe.tools {
+            let asset = row.platforms.get(platform);
+            let release = prefix.as_ref().zip(asset).and_then(|(prefix, asset)| {
+                let suffix = asset.url.strip_prefix(prefix)?;
+                Some(super::component_asset(
                     suffix
                         .split_once('/')
                         .map(|(tag, file)| (tag.as_bytes(), file.as_bytes())),
                     asset.checksum.strip_prefix("sha256:").map(str::as_bytes),
-                    binaries.insert(row.bin.clone()),
-                ) {
-                    return fail("invalid or duplicate registered component asset");
+                    binaries.insert(row.bin.as_str()),
+                ))
+            });
+            super::append_tool(
+                &mut selected,
+                &row.bin,
+                asset,
+                repository.is_some(),
+                release,
+            )
+            .map_err(|error| match error {
+                ToolError::Name => format!("invalid release name: {:?}", row.bin),
+                ToolError::Platform => {
+                    format!("{} has no fixed release asset for {platform}", row.bin)
                 }
-            }
-            selected.push((row.bin, asset));
+                ToolError::Repository => {
+                    "asset outside its registered release repository".to_owned()
+                }
+                ToolError::Asset => "invalid or duplicate registered component asset".to_owned(),
+            })?;
         }
         // The job consumes installed executables after this process exits. Failures after
         // directory creation leave the same partial files available to runner diagnostics.

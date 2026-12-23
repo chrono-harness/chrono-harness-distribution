@@ -2728,7 +2728,28 @@ fn action_install_checks_companions_in_recipe_order_before_exposing_the_executab
     );
     assert!(!log.exists() && !paths.exists() && !outputs.exists());
     let valid = rows.concat();
+    for invalid in [
+        "tools = 42".to_owned(),
+        valid.replace("bin=\"a-helper\"", "bin=42"),
+        valid.replace("bin=\"a-helper\"", "bin=\"..\""),
+    ] {
+        fs::write(&pin, &invalid).unwrap();
+        let result = cmd.output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(!result.stderr.is_empty());
+        assert!(!log.exists() && !paths.exists() && !outputs.exists());
+    }
     fs::write(&pin, &valid).unwrap();
+    cmd.env_remove("RUNNER_OS");
+    let absent = cmd.output().unwrap();
+    assert_eq!(absent.status.code(), Some(1));
+    assert_eq!(absent.stderr, b"missing RUNNER_OS\n");
+    use std::os::unix::ffi::OsStrExt;
+    cmd.env("RUNNER_OS", std::ffi::OsStr::from_bytes(b"\xff"));
+    let malformed = cmd.output().unwrap();
+    assert_eq!(malformed.status.code(), Some(1));
+    assert_eq!(malformed.stderr, absent.stderr);
+    assert!(!log.exists() && !paths.exists() && !outputs.exists());
     cmd.env("RUNNER_OS", "Windows");
     let unsupported = cmd.output().unwrap();
     assert_eq!(unsupported.status.code(), Some(2));
@@ -2927,6 +2948,32 @@ fn historical_action_replays_only_registered_pins_and_publishes_complete_binding
     };
     let first = recipe("first", &["first", "helper"]);
     let second = recipe("second", &["second"]);
+    for invalid in [
+        first.replace("bin=\"helper\"", "bin=\"first\""),
+        first.replace("/v1/helper", "/v1/.."),
+        first.replacen("sha256:", "md5:", 1),
+    ] {
+        fs::write(root.join("first"), invalid).unwrap();
+        let result = cmd.output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert_eq!(
+            result.stderr,
+            b"invalid or duplicate registered component asset\n"
+        );
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(
+            calls,
+            format!(
+                "https://raw.githubusercontent.com/chrono-harness/first/{}/mise.toml\n",
+                "1".repeat(40)
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(&environment).unwrap(),
+            "previous=value\n"
+        );
+        fs::remove_file(root.join("calls")).unwrap();
+    }
     fs::write(root.join("first"), &first).unwrap();
     fs::write(root.join("second"), &second).unwrap();
     fs::write(root.join("fail-fetch"), "").unwrap();
