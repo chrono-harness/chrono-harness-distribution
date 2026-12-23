@@ -511,6 +511,30 @@ impl asset_identity::Transaction<asset_identity::StageStep, String> for StagePub
 }
 
 #[cfg(not(verus_keep_ghost))]
+struct DirectoryEntries<'a> {
+    items: fs::ReadDir,
+    marker: &'a Path,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl asset_identity::StageEntries<PathBuf, io::Error> for DirectoryEntries<'_> {
+    // verus-boundary 9201308982bf59c3da96d48865a5d0783e3db65acd2b046272fc6ec6a15833d8 Supply one ReadDir item, marker identity, encoded name and native type result to entry_regular and cleanup_entry.
+    fn next(&mut self) -> Option<io::Result<(PathBuf, asset_identity::CleanupEntry)>> {
+        self.items.next().map(|item| {
+            let item = item?;
+            let path = item.path();
+            let marker = path == self.marker;
+            let name = item.file_name();
+            let regular = asset_identity::entry_regular(marker, || {
+                item.file_type().map(|kind| kind.is_file())
+            })?;
+            let action = asset_identity::cleanup_entry(marker, regular, name.as_encoded_bytes());
+            Ok((path, action))
+        })
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 struct StageDiscard<'a> {
     path: &'a Path,
     gate: &'a Path,
@@ -522,7 +546,7 @@ struct StageDiscard<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for StageDiscard<'_> {
-    // verus-boundary b7d64bb48cfb6d58f1a7458d07855d9fe486690dedc71bccdda34991500b8e50 Supply native metadata, lock and marker observations to stage_directory, retain_stage_lease and stage_owner. Bind cleanup_entry and record_entry to directory enumeration before removal.
+    // verus-boundary c64c6d89f7df3df94cf5147a1ae96675660b96733de944ddeb636290f0b8383a Supply metadata, lock and marker observations to stage_directory, retain_stage_lease and stage_owner. Bind directory reads and native removals to inventory and remove_files.
     fn apply(&mut self, step: asset_identity::DiscardStep) -> io::Result<bool> {
         use asset_identity::DiscardStep;
         match step {
@@ -544,23 +568,14 @@ impl asset_identity::Transaction<asset_identity::DiscardStep, io::Error> for Sta
                 );
             }
             DiscardStep::Inventory => {
-                for item in fs::read_dir(self.path)? {
-                    let item = item?;
-                    let path = item.path();
-                    let marker = path == self.owned;
-                    let name = item.file_name();
-                    let bytes = name.as_encoded_bytes();
-                    let regular = !marker && item.file_type()?.is_file();
-                    let action = asset_identity::cleanup_entry(marker, regular, bytes);
-                    if !asset_identity::record_entry(&mut self.files, path, action) {
-                        return Ok(false);
-                    }
-                }
+                let mut entries = DirectoryEntries {
+                    items: fs::read_dir(self.path)?,
+                    marker: &self.owned,
+                };
+                return asset_identity::inventory(&mut entries, &mut self.files);
             }
             DiscardStep::RemoveFiles => {
-                for file in &self.files {
-                    fs::remove_file(file)?;
-                }
+                return asset_identity::remove_files(&self.files, |file| fs::remove_file(file));
             }
             DiscardStep::RemoveMarker => fs::remove_file(&self.owned)?,
             DiscardStep::RemoveDirectory => fs::remove_dir(self.path)?,

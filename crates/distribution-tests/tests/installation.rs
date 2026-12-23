@@ -1356,6 +1356,12 @@ fn installer_maintains_only_its_expired_released_stages() {
     std::os::unix::fs::symlink(&working, &alias).unwrap();
     let changed = stage("stage-BBBBBBBBBBBBBBBB", ".prepared");
     fs::write(changed.join("foreign"), b"independently owned").unwrap();
+    let link_stage = stage("stage-FFFFFFFFFFFFFFFF", ".prepared");
+    symlink(&saved, link_stage.join("payload-1")).unwrap();
+    fs::File::open(&link_stage)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
     fs::File::open(&changed)
         .unwrap()
         .set_modified(past)
@@ -1378,9 +1384,14 @@ fn installer_maintains_only_its_expired_released_stages() {
     assert_eq!(fs::read(&saved).unwrap(), b"previous installed bytes");
     assert_eq!(fs::read_link(alias).unwrap(), working);
     assert_eq!(fs::read(foreign.join(".prepared")).unwrap(), b"other owner");
-    for preserved in [&unknown, &foreign, &changed] {
+    for preserved in [&unknown, &foreign, &changed, &link_stage] {
         assert_eq!(fs::read(preserved.join("payload-0")).unwrap(), copy);
     }
+    assert_eq!(fs::read_link(link_stage.join("payload-1")).unwrap(), saved);
+    assert_eq!(
+        fs::read(changed.join("foreign")).unwrap(),
+        b"independently owned"
+    );
     assert!(recovery.is_dir() && unknown.is_dir() && changed.is_dir());
     let active = fs::File::open(&gate).unwrap();
     active.lock().unwrap();
