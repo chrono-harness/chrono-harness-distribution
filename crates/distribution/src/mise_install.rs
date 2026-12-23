@@ -184,6 +184,63 @@ pub fn selection_group(versions:bool, bytes:&[u8]) -> (group:Option<u8>)
     else { Some(1) }
 }
 
+/// Preserve the shell's three glob groups. The adapter compares native
+/// filenames without converting them to text. None is the allowed receipt.
+fn first_unexpected<T>(prior:Option<(u8,T)>, group:Option<u8>, name:T, earlier:bool)
+    -> (out:Option<(u8,T)>)
+    ensures out == match group {
+        None => prior,
+        Some(g) => match prior {
+            None => Some((g,name)),
+            Some((p,_)) => if g < p || (g == p && earlier) { Some((g,name)) } else { prior },
+        },
+    },
+{
+    let Some(g) = group else { return prior };
+    if let Some((p,_)) = &prior {
+        if *p < g || (*p == g && !earlier) { return prior; }
+    }
+    Some((g,name))
+}
+
+#[derive(Copy,Clone)]
+enum Target { Config, State, Selection, Legacy, Versions }
+
+/// Only receipt mode may visit the state directory. An earlier type error
+/// has priority over errors in children and over unexpected directory entries.
+fn check_targets<E,F:Fn(Target,bool)->Result<(),E>>(overlay:bool, check:F)
+    -> (scan:Result<bool,E>)
+    requires forall|t:Target,d:bool| check.requires((t,d)),
+    ensures if overlay {
+        match scan {
+            Ok(read) => !read && check.ensures((Target::Legacy,false),Ok(())),
+            Err(e) => check.ensures((Target::Legacy,false),Err(e)),
+        }
+    } else {
+        let a = check.ensures((Target::Config,true),Ok(()));
+        let b = check.ensures((Target::State,true),Ok(()));
+        let c = check.ensures((Target::Selection,true),Ok(()));
+        let d = check.ensures((Target::Legacy,false),Ok(()));
+        match scan {
+            Ok(read) => read && a && b && c && d && check.ensures((Target::Versions,false),Ok(())),
+            Err(e) => check.ensures((Target::Config,true),Err(e))
+                || (a && check.ensures((Target::State,true),Err(e)))
+                || (a && b && check.ensures((Target::Selection,true),Err(e)))
+                || (a && b && c && check.ensures((Target::Legacy,false),Err(e)))
+                || (a && b && c && d && check.ensures((Target::Versions,false),Err(e))),
+        }
+    },
+{
+    if !overlay {
+        check(Target::Config,true)?;
+        check(Target::State,true)?;
+        check(Target::Selection,true)?;
+    }
+    check(Target::Legacy,false)?;
+    if !overlay { check(Target::Versions,false)?; }
+    Ok(!overlay)
+}
+
 /// Credentials require printable ASCII. Host selectors allow spaces and UTF-8.
 /// Environment output permits everything except line terminators.
 #[derive(Clone, Copy)]
@@ -1265,36 +1322,36 @@ mod native {
         };
         fail(format!("Expected {role}: {}", path.display()))
     }
-    // verus-boundary 3584b7bd38c70099a29c6380240b2e7deba1ecae03caf00a4090f3ad938c006f Inspect the host directory tree with validate_path and order OS filenames by selection_group for diagnostics.
+    // verus-boundary 0b9c2a5a10ef02d7b88d96d6e193a8766342a47c6f5ae1a8fc1a0cb27b1ecf5b Resolve check_targets paths, observe directory entries and supply Unix name comparisons to first_unexpected.
     fn validate_target(root: &Path, mode: Selection) -> Result<()> {
         let legacy = root.join(".config/mise/conf.d/zz-chrono-harness-resolved.toml");
-        if mode == Selection::MiseOverlay {
-            return validate_path(&legacy, false);
-        }
+        use super::Target;
         let config = root.join(".chrono-harness");
         let state = config.join("state");
         let selection = state.join("tool-selection");
-        for path in [&config, &state, &selection] {
-            validate_path(path, true)?;
+        let scan = super::check_targets(mode == Selection::MiseOverlay, |target, directory| {
+            let path = match target {
+                Target::Config => &config,
+                Target::State => &state,
+                Target::Selection => &selection,
+                Target::Legacy => &legacy,
+                Target::Versions => &selection.join("versions.toml"),
+            };
+            validate_path(path, directory)
+        })?;
+        if !scan {
+            return Ok(());
         }
-        validate_path(&legacy, false)?;
-        validate_path(&selection.join("versions.toml"), false)?;
         match fs::read_dir(&selection) {
             Ok(entries) => {
                 // POSIX startup visited *, .[!.]* and ..?* in that order.
                 use std::os::unix::ffi::OsStrExt;
-                let mut first = None;
+                let mut first: Option<(u8, OsString)> = None;
                 for entry in entries {
                     let name = entry?.file_name();
-                    let Some(group) =
-                        super::selection_group(name == "versions.toml", name.as_bytes())
-                    else {
-                        continue;
-                    };
-                    let item = (group, name);
-                    if first.as_ref().is_none_or(|old| &item < old) {
-                        first = Some(item);
-                    }
+                    let group = super::selection_group(name == "versions.toml", name.as_bytes());
+                    let earlier = first.as_ref().is_some_and(|(_, old)| &name < old);
+                    first = super::first_unexpected(first, group, name, earlier);
                 }
                 if let Some((_, name)) = first {
                     return fail(format!(
