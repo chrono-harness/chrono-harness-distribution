@@ -228,6 +228,38 @@ pub fn installed_identity(before:(u64,u64), after:(u64,u64), expected:&str, obse
     ensures ok == (before == after && expected@ == observed@),
 { before.0 == after.0 && before.1 == after.1 && expected == observed }
 
+/// Check the name against the open descriptor after reading. Even an identical
+/// replacement file is not the object whose contents we just measured.
+pub fn checked_install<F>(opened:(u64,u64), expected:&str, measured:Result<(String,u64),String>, lookup:F)
+    -> (out:Result<(String,u64),String>)
+    where F:FnOnce()->Result<(u64,u64),String>,
+    requires measured is Ok ==> lookup.requires(()),
+    ensures match measured {
+        Err(e) => out == Err::<(String,u64),String>(e),
+        Ok((digest,size)) => exists|r:Result<(u64,u64),String>| #[trigger] lookup.ensures((),r)
+            && match r {
+                Err(e) => out == Err::<(String,u64),String>(e),
+                Ok(found) => if opened == found && expected@ == digest@ { out == Ok::<(String,u64),String>((digest,size)) }
+                    else { out matches Err(e) && e@ == "installed asset changed or its digest differs from the release pin"@ },
+            },
+    },
+{
+    let (digest,size) = measured?;
+    let now = lookup();
+    assert(lookup.ensures((),now));
+    if installed_identity(opened,now?,expected,&digest) { Ok((digest,size)) }
+    else { Err("installed asset changed or its digest differs from the release pin".to_string()) }
+}
+
+/// The selected name must match before resolving the directory a second time.
+pub fn installed_location<E,F>(selected:bool, resolve:F) -> (out:Result<bool,E>)
+    where F:FnOnce()->Result<bool,E>,
+    requires selected ==> resolve.requires(()),
+    ensures if selected { resolve.ensures((),out) } else { out == Ok::<bool,E>(false) },
+{
+    if selected { resolve() } else { Ok(false) }
+}
+
 pub fn exact_pin(version:Option<&str>, expected:&str) -> (ok:bool)
     ensures ok == (version matches Some(v) && v@ == expected@),
 { match version {Some(v) => v == expected, None => false} }
@@ -1341,13 +1373,18 @@ pub fn check_members<'a>(missing: bool, prior: Option<Vec<&'a String>>, names: V
     }
 }
 
+/// The launcher's early metadata check and its subsequent read use the same bound.
+pub fn matches_length(declared:u64, observed:u64) -> (ok:bool)
+    ensures ok == (declared == observed),
+{ declared == observed }
+
 /// Compare the declared asset with the digest and byte count from the same read.
 pub fn matches_observed_asset(
     declared_digest: &String, declared_size: u64, observed_digest: &String, observed_size: u64,
 ) -> (matches: bool)
     ensures matches == (declared_digest@ == observed_digest@ && declared_size == observed_size),
 {
-    declared_size == observed_size && declared_digest.eq(observed_digest)
+    matches_length(declared_size,observed_size) && declared_digest.eq(observed_digest)
 }
 
 #[derive(Clone, Copy)]
