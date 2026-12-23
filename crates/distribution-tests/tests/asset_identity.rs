@@ -1393,6 +1393,35 @@ fn dispatch_uses_each_exact_declaration_in_lock_order() {
     expect(mode matches Legacy && keys.is_empty());
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn registry_lines_keep_prefix_offsets_and_binding_target_rules() {
+    #[cfg(verus_keep_ghost)]
+    use policy::mise_install as install;
+    #[cfg(not(verus_keep_ghost))]
+    use chrono_distribution::mise_install as install;
+    let lines = [".chrono-harness/bin/mise", ".chrono-harness/bin/alpha", "alpha"];
+    proof {
+        reveal_strlit(".chrono-harness/bin/");
+        reveal_strlit(".chrono-harness/bin/mise");
+        reveal_strlit(".chrono-harness/bin/alpha");
+        reveal_strlit("alpha");
+        vstd::string::is_ascii_spec_bytes(".chrono-harness/bin/");
+        vstd::string::is_ascii_spec_bytes(".chrono-harness/bin/mise");
+        vstd::string::is_ascii_spec_bytes(".chrono-harness/bin/alpha");
+        vstd::string::is_ascii_spec_bytes("alpha");
+    }
+    let first = install::program_offset(lines[0]);
+    let second = install::program_offset(lines[1]);
+    let third = install::program_offset(lines[2]);
+    expect(first == Some(20usize) && second == Some(20usize) && third == None);
+    let vacant = install::bind_target(&[97u8], || -> (r:Option<bool>) ensures r == None { None });
+    expect(vacant.is_ok());
+    let regular = install::bind_target(&[97u8], || -> (r:Option<bool>) ensures r == Some(false) { Some(false) });
+    expect(matches!(regular, Err(install::BindError::Occupied)));
+    let invalid = install::bind_target(&[47u8], || -> Option<bool> { None });
+    expect(matches!(invalid, Err(install::BindError::Invalid)));
+}
+
 /// One field at a time and simultaneous failures exercise both value and precedence.
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn platform_assembly_preserves_source_and_first_error() {

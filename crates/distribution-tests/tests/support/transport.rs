@@ -462,8 +462,32 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                 _ => println!("{digest}  -"),
             }
         }
+        ("realpath", [path]) => {
+            assert_eq!(Path::new(path), fixture.join("mise"));
+            println!("{}\n", fixture.join("actual\nmise\r").display());
+            if env::var_os("FIXTURE_REALPATH_FAIL").is_some() {
+                eprintln!("realpath failed after output");
+                process::exit(19);
+            }
+        }
         ("cat", [path]) => {
-            io::stdout().write_all(&fs::read(path).unwrap()).unwrap();
+            let contents = fs::read(path).unwrap();
+            if Path::new(path).ends_with("mise.path")
+                && env::var_os("FIXTURE_REGISTRY_PATH").is_some()
+            {
+                assert_eq!(
+                    contents,
+                    fixture
+                        .join("actual\nmise\r")
+                        .as_os_str()
+                        .as_encoded_bytes()
+                );
+                if env::var_os("FIXTURE_READ_FAIL").is_some() {
+                    eprintln!("cannot read recorded path");
+                    process::exit(17);
+                }
+            }
+            io::stdout().write_all(&contents).unwrap();
             if env::var_os("FIXTURE_CAT_LF").is_some() {
                 print!("\n\n");
             }
@@ -542,6 +566,10 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             fs::rename(from, Path::new(dir).join(file)).unwrap();
         }
         ("ln", ["-sfn", from, to]) => {
+            if env::var("FIXTURE_LINK_FAIL").as_deref() == Ok(*to) {
+                eprintln!("cannot link {to}");
+                process::exit(29);
+            }
             let to = Path::new(to);
             if to.symlink_metadata().is_ok() {
                 fs::remove_file(to).unwrap();
@@ -600,8 +628,19 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             ],
         ) => {
             assert_eq!(*path, "./.chrono-harness/selected file.json");
-            if fs::read(path).unwrap().is_empty() {
+            let contents = fs::read(path).unwrap();
+            if contents.is_empty() {
                 process::exit(4);
+            }
+            if let Ok(data) = serde_json::from_slice::<serde_json::Value>(&contents) {
+                for tool in data["tools"].as_array().unwrap() {
+                    let program = tool["program"].as_str().unwrap();
+                    if program.starts_with(".chrono-harness/bin/") {
+                        println!("{program}");
+                    }
+                }
+                println!();
+                return;
             }
             eprintln!("fixture could not read programs");
             process::exit(23);
