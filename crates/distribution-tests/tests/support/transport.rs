@@ -76,6 +76,10 @@ fn main() {
     if let Some(root) = env::var_os("COMPONENT_REPLAY_FIXTURE") {
         let root = Path::new(&root);
         assert_eq!(
+            fs::read(root.join("github.env")).unwrap(),
+            b"previous=value\n"
+        );
+        assert_eq!(
             &args[..5],
             [
                 "--disable",
@@ -101,11 +105,30 @@ fn main() {
             let fields: Vec<_> = path.split('/').collect();
             assert_eq!(fields.len(), 3);
             assert_eq!(fields[2], "mise.toml");
+            assert_eq!(args.len(), 8);
+            let oid = match fields[0] {
+                "first" => "1".repeat(40),
+                "second" => "2".repeat(40),
+                _ => panic!("unexpected component"),
+            };
+            assert_eq!(fields[1], oid);
+            let dir = output.parent().unwrap();
+            assert_eq!(
+                dir.parent(),
+                Some(Path::new(&env::var_os("RUNNER_TEMP").unwrap()))
+            );
+            assert!(
+                dir.file_name()
+                    .unwrap()
+                    .as_encoded_bytes()
+                    .starts_with(b"chrono-component-pins.")
+            );
             if fields[0] == "second" && root.join("fail-fetch").exists() {
                 process::exit(22);
             }
             fs::copy(root.join(fields[0]), output).unwrap();
         } else {
+            assert_eq!(args.len(), 10);
             assert_eq!(&args[5..7], ["--header", "Cache-Control: no-cache"]);
             let name = output.file_name().unwrap().to_str().unwrap();
             let repository = if name == "helper" { "first" } else { name };
@@ -122,6 +145,9 @@ fn main() {
                         .unwrap()
                 )
             );
+            if name == "second" && env::var_os("FIXTURE_LAST_ASSET_FAIL").is_some() {
+                process::exit(37);
+            }
             fs::write(output, name).unwrap();
         }
         return;
