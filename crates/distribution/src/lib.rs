@@ -1439,7 +1439,7 @@ mod native {
         Ok(())
     }
 
-    // verus-boundary f6a7a48a48b71fb1087ce033b64c08bb2279d821c0c15a2f8bb55bf6bcae09c4 Write the staged lock and launcher and compare filesystem bytes with compare_adoption and same_adoption_contents before publish_install.
+    // verus-boundary 6ec34cb76f8987b37b9c7ba511b1a6a5350777e7057463ab0e2659fe806d667c Write the staged lock and launcher and compare filesystem bytes in checked_map order with compare_adoption and same_adoption_contents before publish_install.
     pub fn adopt(
         root: &Path,
         manifest: &Path,
@@ -1464,7 +1464,7 @@ mod native {
             (stage.path().join("lock"), LOCK_PATH.into()),
             (stage.path().join("launcher"), BOOTSTRAP_PATH.into()),
         ];
-        for (from, dst) in &entries {
+        crate::mise_install::checked_map(&entries, |(from, dst)| {
             let path = member_path(root, dst)?;
             if staging::compare_adoption(path.exists(), replace)
                 && !staging::same_adoption_contents(
@@ -1476,11 +1476,12 @@ mod native {
                     "existing adoption differs: {dst}; use --replace for an explicit update"
                 ));
             }
-        }
+            Ok::<(), String>(())
+        })?;
         stage.publish(root, &entries)?;
         Ok(value!({"version":l.version,"lock":LOCK_PATH,"bootstrap":BOOTSTRAP_PATH}))
     }
-    // verus-boundary badec03bed74bd0f55f0ca485b905a861fd20d9cae72886df48f1c0228c7ad3a Fetch and stage platform payloads admitted by admit_install_platform, destination_file and reuse_payload, then call publish_install.
+    // verus-boundary f636f51c3ef96316b54e766ad7891f5f5db42db2bb65c96fe147a66ace36d968 Fetch and stage platform payloads admitted by admit_install_platform, destination_file and reusable_file, then call publish_install.
     pub fn install(root: &Path) -> Result<Value> {
         let l: Lock = read(&member_path(root, LOCK_PATH)?)?;
         lock(&l)?;
@@ -1525,17 +1526,15 @@ mod native {
                 return Err(format!("destination is not a file: {dst}"));
             }
             // Existing bytes are a cache only after verification; executable mode is part of usable installation.
-            let verified_mode = if to.is_file() && verify(&to, a).is_ok() {
-                Some(
+            if !asset_identity::reusable_file(
+                to.is_file(),
+                || verify(&to, a).is_ok(),
+                || {
                     fs::metadata(&to)
-                        .map_err(|e| e.to_string())?
-                        .permissions()
-                        .mode(),
-                )
-            } else {
-                None
-            };
-            if !staging::reuse_payload(verified_mode) {
+                        .map(|info| info.permissions().mode())
+                        .map_err(|e| e.to_string())
+                },
+            )? {
                 let from = stage.path().join(format!("payload-{}", entries.len()));
                 fetch(&l.source, a, &from, &stage)?;
                 fs::set_permissions(&from, fs::Permissions::from_mode(0o755))
@@ -1551,7 +1550,7 @@ mod native {
 
     /// mise owns downloading, locking and placement. Its selected source and the bytes present
     /// after installation are independently checked on every call, including warm reuse.
-    // verus-boundary cb9233810bb2d8ef7dda96da7935f77527d000b330733c7a5ee3d6b7183a28bf Read TOML, invoke mise and inspect canonical paths and file descriptors for exact_pin, managed_member, reuse_payload and installed_identity.
+    // verus-boundary 491a223f406bf3725183bc2e79ce0d68b8f8b06a1a2c210cd185f0475e28ed28 Read TOML, invoke mise and inspect canonical paths and file descriptors for selected_pin, matches_pin, managed_member, reuse_payload and installed_identity.
     fn install_http(
         host: &Path,
         pin: &Path,
@@ -1641,15 +1640,15 @@ mod native {
         let records: Vec<Value> =
             serde_json::from_str(&mise(&["ls", "--current", "--json", &tool])?)
                 .map_err(|e| e.to_string())?;
-        let [record] = records.as_slice() else {
-            return Err("expected one selected mise version".into());
-        };
+        let record = asset_identity::selected_pin(&records)?;
         let source = record["source"]["path"]
             .as_str()
             .ok_or("missing mise configuration path")?;
-        if !asset_identity::exact_pin(record["version"].as_str(), version)
-            || fs::canonicalize(source).map_err(|e| e.to_string())? != pin
-        {
+        if !asset_identity::matches_pin(record["version"].as_str(), version, || {
+            fs::canonicalize(source)
+                .map(|path| path == pin)
+                .map_err(|e| e.to_string())
+        })? {
             return Err("mise selected another pin".into());
         }
         let destination = Path::new(
@@ -1696,7 +1695,7 @@ mod native {
             .open(&selected)
             .map_err(|e| e.to_string())?;
         let info = file.metadata().map_err(|e| e.to_string())?;
-        if !info.is_file() || !staging::reuse_payload(Some(info.mode())) {
+        if !staging::reuse_payload(info.is_file().then(|| info.mode())) {
             return Err("expected a regular executable".into());
         }
         let mut hasher = digest_io::IoWrapper(Sha256::new());
