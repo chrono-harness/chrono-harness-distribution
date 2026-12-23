@@ -1146,6 +1146,23 @@ pub fn source_open_status(macos: bool) -> (status: u8)
     if macos { 1 } else { 2 }
 }
 
+/// A packaged request must check startup files before even an empty plan
+/// can run the host's plain installation.
+pub fn startup<T,E,F:FnOnce(T)->Result<(),E>>(foreign:Option<T>, count:usize, sources:F)
+    -> (plain:Result<bool,E>)
+    requires foreign matches Some(t) ==> sources.requires((t,)),
+    ensures match foreign {
+        None => plain == Ok::<bool,E>(count == 0),
+        Some(t) => match plain {
+            Err(e) => sources.ensures((t,),Err(e)),
+            Ok(v) => v == (count == 0) && sources.ensures((t,),Ok(())),
+        },
+    },
+{
+    if let Some(t) = foreign { sources(t)?; }
+    Ok(count == 0)
+}
+
 /// The four-argument form locates both files and installation state in the host.
 /// A packaged caller supplies a separate root for the request member only.
 pub fn install_request<'a>(args: &'a [String]) -> (request: Option<InstallRequest<'a>>)
@@ -1810,6 +1827,59 @@ fn shell_location<T>(macos: bool, entry: Option<T>, definition: Option<T>, line:
         if let Some(source) = definition { return Some((source,n)); }
     }
     Some((path,n))
+}
+
+/// Return the live guard alongside the outcome so it remains in scope
+/// during cleanup. A failed setup must not bypass the cleanup caller.
+pub fn guarded_install<G,E,A,B>(host:bool, setup:A, run:B)
+    -> (out:(Option<G>,Result<(),E>))
+    where A:FnOnce()->Result<G,E>, B:FnOnce()->Result<(),E>,
+    requires host ==> setup.requires(()), run.requires(()),
+    ensures match out.0 {
+        Some(g) => host && setup.ensures((),Ok(g)) && run.ensures((),out.1),
+        None => if host { out.1 matches Err(e) && setup.ensures((),Err(e)) }
+                else { run.ensures((),out.1) },
+    },
+{
+    let guard = if host {
+        match setup() {
+            Ok(g) => Some(g),
+            Err(error) => return (None,Err(error)),
+        }
+    } else { None };
+    (guard,run())
+}
+
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+pub enum Scratch { Work, Downloads }
+
+/// The exit handler stops at the first failed removal. Otherwise the
+/// reported outcome, including a failed trap installation, is unchanged.
+pub fn finish_install<P,R:FnOnce(String),F:Fn(Scratch,P)->Result<(),Failure>>(
+    host:bool, result:Result<(),Failure>, emit:R, work:P, downloads:Option<P>, remove:F,
+) -> (out:Result<(),Failure>)
+    requires result matches Err(e) ==> (e.message matches Some(text) ==> emit.requires((text,))),
+        remove.requires((Scratch::Work,work)),
+        downloads matches Some(d) ==> remove.requires((Scratch::Downloads,d)),
+    ensures if !host { out == result } else {
+        let reported = match result {
+            Ok(()) => Ok::<(),Failure>(()),
+            Err(e) => Err::<(),Failure>(Failure{status:e.status,message:None}),
+        };
+        &&& result matches Err(e) ==> (e.message matches Some(text) ==> emit.ensures((text,),()))
+        &&& (out is Err && remove.ensures((Scratch::Work,work),out))
+        || (remove.ensures((Scratch::Work,work),Ok(())) && match downloads {
+            None => out == reported,
+            Some(d) => (out is Err && remove.ensures((Scratch::Downloads,d),out))
+                || (remove.ensures((Scratch::Downloads,d),Ok(())) && out == reported),
+        })
+    },
+{
+    if !host { return result; }
+    let result = report_once(result,emit);
+    remove(Scratch::Work,work)?;
+    if let Some(d) = downloads { remove(Scratch::Downloads,d)?; }
+    result
 }
 
 /// The outer installer must see the original exit without a second copy of the message.
@@ -4015,7 +4085,7 @@ mod native {
         }
     }
 
-    // verus-boundary 833456d4701a7722bc176d9c76bfe245b6da2b7ba0bbb9e328da362dad38a6b4 Read the request, platform and startup files for install_request and read_registry. Supply Unix paths to mise_paths and set up scratch directories and traps around run_transaction.
+    // verus-boundary a1ca6c002a11f819952c93c2fe4bf027b07e4420e13f72cdcfdfe752fe985087 Supply request identity, startup files, platform and directories to startup, read_registry and mise_paths. Retain the guarded_install signal guard through finish_install and perform the selected removals.
     pub fn run(args: &[String]) -> Result<()> {
         let Some(request) = super::install_request(args) else {
             return fail("expected install-mise --host-root ROOT --request PATH");
@@ -4031,15 +4101,18 @@ mod native {
         ) {
             return fail("bind_receipt_inputs requires receipt selection.");
         }
-        if let Some(startup) = &plan.foreign_startup {
-            if crate::member_path(&root, &startup.installed_request)? != input {
-                super::check_startup_files(&mut SourceFiles {
-                    host: &root,
-                    sites: startup.sources.iter(),
-                })?;
+        let foreign = match &plan.foreign_startup {
+            Some(startup) if crate::member_path(&root, &startup.installed_request)? != input => {
+                Some(startup)
             }
-        }
-        if plan.tools.is_empty() {
+            _ => None,
+        };
+        if super::startup(foreign, plan.tools.len(), |startup| {
+            super::check_startup_files(&mut SourceFiles {
+                host: &root,
+                sites: startup.sources.iter(),
+            })
+        })? {
             checked(
                 Command::new("mise").current_dir(&root).arg("install"),
                 false,
@@ -4136,29 +4209,23 @@ mod native {
             verified: BTreeMap::new(),
         };
         let shell_scratch = matches!(&installer.work, ScratchDirectory::Host(_));
-        let _traps = if shell_scratch {
-            Some(InstallTraps::install()?)
-        } else {
-            None
-        };
-        let result = asset_identity::run_transaction(&steps(), &mut installer).map(|_| ());
-        let result = command_status(0).and(result);
-        if !shell_scratch {
-            return result;
-        }
-        let result = report_error(result);
-        installer.file_command(
-            "cleanup_work",
-            Command::new("rm")
-                .args(["-rf", "--"])
-                .arg(installer.work.path()),
-        )?;
-        if let Some(downloads) = &installer.downloads {
-            installer.file_command(
-                "cleanup_downloads",
-                Command::new("rm").args(["-rf", "--"]).arg(downloads.path()),
-            )?;
-        }
-        result
+        let (_traps, result) = super::guarded_install(shell_scratch, InstallTraps::install, || {
+            let result = asset_identity::run_transaction(&steps(), &mut installer).map(|_| ());
+            command_status(0).and(result)
+        });
+        super::finish_install(
+            shell_scratch,
+            result,
+            |message| eprintln!("{message}"),
+            installer.work.path(),
+            installer.downloads.as_ref().map(ScratchDirectory::path),
+            |kind, path| {
+                let step = match kind {
+                    super::Scratch::Work => "cleanup_work",
+                    super::Scratch::Downloads => "cleanup_downloads",
+                };
+                installer.file_command(step, Command::new("rm").args(["-rf", "--"]).arg(path))
+            },
+        )
     }
 }

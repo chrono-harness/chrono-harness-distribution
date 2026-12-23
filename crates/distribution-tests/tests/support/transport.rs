@@ -549,6 +549,12 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
                     .to_string_lossy()
                     .contains("chrono-install.")
             );
+            let work = p.file_name().unwrap().to_string_lossy().starts_with('.');
+            let kind = if work { "work" } else { "downloads" };
+            if env::var("FIXTURE_CLEANUP_FAIL").as_deref() == Ok(kind) {
+                eprintln!("cannot remove {kind}");
+                process::exit(if work { 25 } else { 26 });
+            }
             fs::remove_dir_all(p).unwrap();
         }
         ("mkdir", ["-p", path]) => fs::create_dir_all(path).unwrap(),
@@ -765,6 +771,9 @@ fn fixture_install_command(name: &str, args: &[String], fixture: &Path) {
             io::stdout()
                 .write_all(&fs::read(fixture.join("selection")).unwrap())
                 .unwrap();
+        }
+        ("mise", ["install"]) => {
+            assert_eq!(env::current_dir().unwrap(), fixture);
         }
         ("mise", ["install", "http:sample"]) => {
             use std::os::unix::fs::PermissionsExt;

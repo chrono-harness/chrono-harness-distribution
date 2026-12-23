@@ -88,6 +88,54 @@ fn fixed_components_stop_at_first_failure_and_attempt_one_complete_append() {
 
 #[cfg(all(test, not(verus_keep_ghost)))]
 #[test]
+fn failed_signal_setup_stops_install_and_removes_only_the_work_directory() {
+    use chrono_distribution::mise_install::{
+        Scratch, diagnostic, finish_install, guarded_install, install_traps,
+    };
+    let mut probe = SignalProbe {
+        log: vec![],
+        fail_read: 0,
+        fail_set: 2,
+        ignore: 0,
+    };
+    let (guard, result) = guarded_install(
+        true,
+        || install_traps(&mut probe, [1, 2, 15], 1).map_err(|e| diagnostic(format!("failed {e}"))),
+        || panic!("must not install after signal failure"),
+    );
+    assert!(guard.is_none());
+    assert_eq!(probe.log.last(), Some(&TrapEvent::Restore(1, !1)));
+    let trace = std::cell::RefCell::new(Vec::new());
+    let error = finish_install(
+        true,
+        result,
+        |message| trace.borrow_mut().push(message),
+        "work",
+        None,
+        |kind, path| {
+            assert_eq!(kind, Scratch::Work);
+            trace.borrow_mut().push(path.to_owned());
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.status, 1);
+    assert!(error.message.is_none());
+    assert_eq!(trace.into_inner(), ["failed 9", "work"]);
+    let direct = finish_install(
+        false,
+        Err(diagnostic("native".into())),
+        |_| panic!(),
+        "temp",
+        Some("downloads"),
+        |_, _| panic!(),
+    )
+    .unwrap_err();
+    assert_eq!(direct.message.as_deref(), Some("native"));
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+#[test]
 fn signal_installation_restores_only_the_successful_prefix() {
     use TrapEvent::{Read, Restore, Set};
     use chrono_distribution::mise_install::install_traps;
@@ -1102,6 +1150,26 @@ impl TrapSystem<i32,u8> for SignalProbe {
         self.log.push(TrapEvent::Restore(signal,previous));
         false
     }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn startup_failure_precedes_plain_install_and_keeps_the_first_error() {
+    #[cfg(verus_keep_ghost)]
+    use policy::mise_install::{startup,guarded_install};
+    #[cfg(not(verus_keep_ghost))]
+    use chrono_distribution::mise_install::{startup,guarded_install};
+    let denied=startup(Some(17u8),0,|code:u8| -> (r:Result<(),u8>) ensures r == Err::<(),u8>(code) { Err(code) });
+    expect(matches!(denied,Err(17)));
+    let direct=startup(None::<u8>,0,|_:u8| -> Result<(),u8> { Err(17) });
+    expect(matches!(direct,Ok(true)));
+    let (guard,res)=guarded_install(true,
+        || -> (r:Result<u8,u8>) ensures r == Err::<u8,u8>(9) { Err(9) },
+        || -> (r:Result<(),u8>) ensures r == Err::<(),u8>(23) { Err(23) });
+    expect(guard.is_none() && matches!(res,Err(9)));
+    let (guard,res)=guarded_install(true,
+        || -> (r:Result<u8,u8>) ensures r == Ok::<u8,u8>(7) { Ok(7) },
+        || -> (r:Result<(),u8>) ensures r == Err::<(),u8>(23) { Err(23) });
+    expect(matches!(guard,Some(7)) && matches!(res,Err(23)));
 }
 
 #[cfg_attr(not(verus_keep_ghost), test)]
