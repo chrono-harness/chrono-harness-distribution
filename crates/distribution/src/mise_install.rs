@@ -218,6 +218,53 @@ pub fn permitted_text(kind:TextKind, bytes:&[u8]) -> (ok:bool)
     match kind { TextKind::Output => true, _ => !bytes.is_empty() }
 }
 
+/// Empty means the installer must query the login. A malformed, nonempty
+/// override still wins selection and must fail validation without fallback.
+fn environment_credential<'a>(github: &'a [u8], gh: &'a [u8]) -> (out: &'a [u8])
+    ensures out@ == if github.len() > 0 { github@ } else { gh@ },
+{
+    if github.is_empty() { gh } else { github }
+}
+
+/// Exit 1 denotes no login. Other failures, including a signal, must stop
+/// resolution even if the process printed a plausible value before failing.
+fn login_credential(code: Option<i32>, output: &[u8])
+    -> (out: Result<Option<&[u8]>, &'static str>)
+    ensures match code {
+        Some(1) => out == Ok::<Option<&[u8]>, &'static str>(None),
+        Some(0) => {
+            let n = output@.len();
+            let end = if n >= 2 && output[n-2] == 13 && output[n-1] == 10 { n-2 }
+                else if n >= 1 && output[n-1] == 10 { n-1 } else { n as int };
+            out matches Ok(Some(token)) && token@ == output@.take(end)
+        },
+        _ => out == Err::<Option<&[u8]>, &'static str>("Unable to query gh login for github.com"),
+    },
+{
+    match code {
+        Some(1) => Ok(None),
+        Some(0) => {
+            let mut end = output.len();
+            if end > 0 && output[end-1] == 10 {
+                end -= 1;
+                if end > 0 && output[end-1] == 13 { end -= 1; }
+            }
+            Ok(Some(output.split_at(end).0))
+        },
+        _ => Err("Unable to query gh login for github.com"),
+    }
+}
+
+fn checked_credential(bytes: &[u8]) -> (out: Result<&[u8], &'static str>)
+    ensures if bytes.len() > 0 && (forall|i:int| 0 <= i < bytes.len() ==>
+            33 <= #[trigger] bytes[i] <= 126) {
+        out == Ok::<&[u8], &'static str>(bytes)
+    } else { out == Err::<&[u8], &'static str>("Invalid GitHub credential") },
+{
+    if permitted_text(TextKind::Credential, bytes) { Ok(bytes) }
+    else { Err("Invalid GitHub credential") }
+}
+
 pub enum Registry { Single, Platform, Unsupported }
 
 pub fn registry(schema:Option<&str>) -> (out:Registry)
@@ -1549,39 +1596,35 @@ mod native {
         version: String,
         expected: String,
     }
-    // verus-boundary 90556f08274ab3add4d3dd976eb8fdb998771218335e1c2427300f468f470a6c Read environment or gh stdout without printing it and check the token with permitted_text.
+    // verus-boundary 3264e99e40e880329e5f346fcb6a9cc71ebba2533e05a8d9b962730969e4d86d Read environment or gh stdout without printing it and check the token with permitted_text.
     fn github_token() -> Result<Option<OsString>> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        let token = match ["GITHUB_TOKEN", "GH_TOKEN"]
-            .into_iter()
-            .filter_map(env::var_os)
-            .find(|s| !s.is_empty())
-        {
-            Some(token) => token,
-            None => {
-                let result = Command::new("gh")
-                    .args(["auth", "token", "--hostname", "github.com"])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output();
-                let output = match result {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                    Err(e) => return Err(e.into()),
-                    Ok(out) if out.status.code() == Some(1) => return Ok(None),
-                    Ok(out) if out.status.success() => out.stdout,
-                    Ok(_) => return fail("Unable to query gh login for github.com"),
-                };
-                let bytes = output
-                    .strip_suffix(b"\r\n")
-                    .or_else(|| output.strip_suffix(b"\n"))
-                    .unwrap_or(&output);
-                OsString::from_vec(bytes.to_vec())
-            }
+        let github = env::var_os("GITHUB_TOKEN").unwrap_or_default();
+        let gh = env::var_os("GH_TOKEN").unwrap_or_default();
+        let selected = super::environment_credential(github.as_bytes(), gh.as_bytes());
+        let output;
+        let bytes = if selected.is_empty() {
+            output = match Command::new("gh")
+                .args(["auth", "token", "--hostname", "github.com"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+                Ok(out) => out,
+            };
+            let Some(token) = super::login_credential(output.status.code(), &output.stdout)
+                .map_err(str::to_owned)?
+            else {
+                return Ok(None);
+            };
+            token
+        } else {
+            selected
         };
-        if !super::permitted_text(super::TextKind::Credential, token.as_bytes()) {
-            return fail("Invalid GitHub credential");
-        }
-        Ok(Some(token))
+        let valid = super::checked_credential(bytes).map_err(str::to_owned)?;
+        Ok(Some(OsString::from_vec(valid.to_vec())))
     }
 
     struct ReceiptInputs {

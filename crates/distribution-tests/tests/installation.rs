@@ -1964,9 +1964,49 @@ fn mise_channels_reuse_pages_preserve_receipts_and_support_previous_overlays() {
             assert!(!fs::read_to_string(&logs).unwrap().contains(expected));
             assert_eq!(fs::read(&receipt).unwrap(), prior);
         }
-        let (_, stderr) = run(&[("FIXTURE_LOGIN", "bad")], 1);
-        assert!(!String::from_utf8_lossy(&stderr).contains("logged-in-secret"));
-        assert!(!String::from_utf8_lossy(&stderr).contains("private-diagnostic"));
+        for ending in ["lf", "raw"] {
+            let (calls, stderr) = run(
+                &[
+                    ("FIXTURE_LOGIN", ending),
+                    ("FIXTURE_EXPECT_TOKEN", "logged-in-secret"),
+                ],
+                0,
+            );
+            assert_eq!(calls.iter().filter(|(name, _)| name == "gh").count(), 1);
+            assert!(stderr.is_empty());
+            assert!(
+                !fs::read_to_string(&logs)
+                    .unwrap()
+                    .contains("logged-in-secret")
+            );
+            assert_eq!(fs::read(&receipt).unwrap(), prior);
+        }
+        for (first, second, login, message) in [
+            ("bad value", "valid", "yes", "Invalid GitHub credential"),
+            ("", "bad value", "yes", "Invalid GitHub credential"),
+            ("", "", "bad", "Invalid GitHub credential"),
+            ("", "", "empty", "Invalid GitHub credential"),
+            ("", "", "extra", "Invalid GitHub credential"),
+            ("", "", "failed", "Unable to query gh login for github.com"),
+        ] {
+            let (calls, stderr) = run(
+                &[
+                    ("GITHUB_TOKEN", first),
+                    ("GH_TOKEN", second),
+                    ("FIXTURE_LOGIN", login),
+                ],
+                1,
+            );
+            assert_eq!(stderr, format!("{message}\n").as_bytes());
+            assert_eq!(
+                calls.iter().filter(|(name, _)| name == "gh").count(),
+                usize::from(first.is_empty() && second.is_empty())
+            );
+            assert!(calls.iter().all(|(_, args)| args.iter().all(
+                |arg| arg != "--download-pages" && !arg.starts_with("https://api.github.com/")
+            )));
+            assert_eq!(fs::read(&receipt).unwrap(), prior);
+        }
         let (calls, stderr) = run(&[], 0);
         assert!(stderr.is_empty());
         assert!(calls.iter().any(|(name, _)| name == "gh"));
