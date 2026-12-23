@@ -174,6 +174,25 @@ pub fn publication(overlay_size:Option<u64>, empty:bool) -> (out:Publish)
     }
 }
 
+/// An overlay is itself the live projection. Only a successful receipt
+/// operation may remove that projection, and cleanup errors still matter.
+fn publish_selected<E, A, C>(choice: Publish, apply: A, clear: C) -> (out: Result<(),E>)
+    where A: FnOnce(Publish) -> Result<(),E>, C: FnOnce() -> Result<(),E>,
+    requires apply.requires((choice,)),
+        (choice is RemoveReceipt || choice is WriteReceipt) ==> clear.requires(()),
+    ensures if choice is RemoveOverlay || choice is WriteOverlay {
+        apply.ensures((choice,),out)
+    } else {
+        (out is Err && apply.ensures((choice,),out))
+            || (apply.ensures((choice,),Ok(())) && clear.ensures((),out))
+    },
+{
+    let receipt = matches!(choice, Publish::RemoveReceipt | Publish::WriteReceipt);
+    apply(choice)?;
+    if receipt { clear()?; }
+    Ok(())
+}
+
 pub fn selection_group(versions:bool, bytes:&[u8]) -> (group:Option<u8>)
     ensures group == if versions { None } else if bytes.len() == 0 || bytes[0] != 46 { Some(0u8) }
         else if bytes.len() > 1 && bytes[1] == 46 { Some(2u8) } else { Some(1u8) },
@@ -1006,6 +1025,18 @@ pub fn may_reuse_exact(overridden: bool, overlay: bool, exact: bool) -> (ok: boo
 pub fn receipt_inputs_match(pins: &str, request: &str, live_pins: &str, live_request: &str) -> (ok: bool)
     ensures ok == (pins@ == live_pins@ && request@ == live_request@),
 { pins == live_pins && request == live_request }
+
+/// Check the live inputs even when there are no selected versions to stamp.
+fn stamp_receipt(empty: bool, pins: &str, request: &str, live_pins: &str, live_request: &str)
+    -> (out: Result<bool, &'static str>)
+    ensures if pins@ == live_pins@ && request@ == live_request@ {
+        out == Ok::<bool, &'static str>(!empty)
+    } else { out matches Err(e) && e@ == "Installation inputs changed before publication."@ },
+{
+    if !receipt_inputs_match(pins, request, live_pins, live_request) {
+        Err("Installation inputs changed before publication.")
+    } else { Ok(!empty) }
+}
 
 pub fn exact_tool(name: &str, bin: &str, selected: &str, version: &str) -> (ok: bool)
     ensures ok == (name@ == bin@ && selected@ == version@),
@@ -2655,33 +2686,32 @@ mod native {
             self.verified.extend(paths);
             Ok(())
         }
-        // verus-boundary 49665368c812de2ee6f4c2a03392cb8b376cce20a0b6fcee5169f7e257a3225e Observe live receipt inputs and apply the file operations selected by receipt_inputs_match and publication.
+        // verus-boundary 4c064ad283ce1606c9dd16e91ec7deff12b50f4925c840590e98fb379b169412 Supply live input identities to stamp_receipt and file operations to publication and publish_selected.
         fn publish(&mut self) -> Result<()> {
             if let Some(inputs) = &self.receipt_inputs {
                 let pins = self.config_dir.join("chrono-harness.toml");
                 let pins_sha256 = hex::encode(Sha256::digest(&inputs.pins));
-                if !super::receipt_inputs_match(
+                if super::stamp_receipt(
+                    self.receipt.is_empty(),
                     &pins_sha256,
                     &inputs.request_sha256,
                     &crate::native::file_identity(&pins)?.0,
                     &crate::native::file_identity(&inputs.request_path)?.0,
-                ) {
-                    return fail("Installation inputs changed before publication.");
-                }
-                if !self.receipt.is_empty() {
+                )
+                .map_err(str::to_owned)?
+                {
                     self.receipt.push_str(&format!(
                         "_chrono_pins_sha256 = \"{}\"\n_chrono_request_sha256 = \"{}\"\n",
                         pins_sha256, inputs.request_sha256
                     ));
                 }
             }
-            // verus-boundary f21b163a25e99079112f697f2552f8e9385bee1a975e2ffd405939d1becdaf34 Remove a native selection file, treating an already absent file as removed.
+            // verus-boundary 62a3aa77c9f3658c5a37611560884187fd97fb74b79a84083e2d8aea55fd168d Classify the file removal error as NotFound or other for optional_observation.
             fn remove(path: &Path) -> Result<()> {
-                match fs::remove_file(path) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                    Err(e) => Err(e.into()),
-                }
+                super::optional_observation(
+                    fs::remove_file(path).map_err(|e| (e.kind() == io::ErrorKind::NotFound, e)),
+                )?;
+                Ok(())
             }
             validate_target(&self.root, self.plan.selection)?;
             let legacy = self.config_dir.join("zz-chrono-harness-resolved.toml");
@@ -2690,64 +2720,80 @@ mod native {
                 .transpose()?;
             let directory = self.root.join(".chrono-harness/state/tool-selection");
             let receipt = directory.join("versions.toml");
-            match super::publication(size, self.receipt.is_empty()) {
-                super::Publish::RemoveOverlay => {
-                    return if self.plan.observes_command("remove_empty") {
-                        self.file_command("remove_empty", Command::new("rm").arg("-f").arg(&legacy))
+            super::publish_selected(
+                super::publication(size, self.receipt.is_empty()),
+                |choice| match choice {
+                    super::Publish::RemoveOverlay => {
+                        if self.plan.observes_command("remove_empty") {
+                            self.file_command(
+                                "remove_empty",
+                                Command::new("rm").arg("-f").arg(&legacy),
+                            )
+                        } else {
+                            remove(&legacy)
+                        }
+                    }
+                    super::Publish::WriteOverlay => {
+                        if self.plan.observes_command("publish") {
+                            self.file_command(
+                                "publish",
+                                Command::new("mv")
+                                    .arg("-f")
+                                    .arg(&self.manifest)
+                                    .arg(&legacy),
+                            )
+                        } else {
+                            fs::rename(&self.manifest, &legacy)?;
+                            Ok(())
+                        }
+                    }
+                    super::Publish::RemoveReceipt => {
+                        if self.plan.observes_command("remove_empty") {
+                            self.file_command(
+                                "remove_empty",
+                                Command::new("rm").arg("-f").arg(&receipt),
+                            )
+                        } else {
+                            remove(&receipt)
+                        }
+                    }
+                    super::Publish::WriteReceipt => {
+                        if self.plan.observes_command("selection") {
+                            self.file_command(
+                                "selection",
+                                Command::new("mkdir").arg("-p").arg(&directory),
+                            )?;
+                        } else {
+                            fs::create_dir_all(&directory)?;
+                        }
+                        validate_target(&self.root, self.plan.selection)?;
+                        let staged = self.work.path().join("versions.toml");
+                        fs::write(&staged, &self.receipt)?;
+                        if self.plan.observes_command("publish") {
+                            self.file_command(
+                                "publish",
+                                Command::new("mv")
+                                    .arg("-f")
+                                    .arg(staged)
+                                    .arg(directory.join("")),
+                            )?;
+                        } else {
+                            fs::rename(staged, receipt)?;
+                        }
+                        Ok(())
+                    }
+                },
+                || {
+                    if self.plan.observes_command("remove_legacy") {
+                        self.file_command(
+                            "remove_legacy",
+                            Command::new("rm").arg("-f").arg(&legacy),
+                        )
                     } else {
                         remove(&legacy)
-                    };
-                }
-                super::Publish::WriteOverlay => {
-                    if self.plan.observes_command("publish") {
-                        return self.file_command(
-                            "publish",
-                            Command::new("mv").arg("-f").arg(&self.manifest).arg(legacy),
-                        );
                     }
-                    fs::rename(&self.manifest, legacy)?;
-                    return Ok(());
-                }
-                super::Publish::RemoveReceipt => {
-                    if self.plan.observes_command("remove_empty") {
-                        self.file_command(
-                            "remove_empty",
-                            Command::new("rm").arg("-f").arg(&receipt),
-                        )?;
-                    } else {
-                        remove(&receipt)?;
-                    }
-                }
-                super::Publish::WriteReceipt => {
-                    if self.plan.observes_command("selection") {
-                        self.file_command(
-                            "selection",
-                            Command::new("mkdir").arg("-p").arg(&directory),
-                        )?;
-                    } else {
-                        fs::create_dir_all(&directory)?;
-                    }
-                    validate_target(&self.root, self.plan.selection)?;
-                    let staged = self.work.path().join("versions.toml");
-                    fs::write(&staged, &self.receipt)?;
-                    if self.plan.observes_command("publish") {
-                        self.file_command(
-                            "publish",
-                            Command::new("mv")
-                                .arg("-f")
-                                .arg(staged)
-                                .arg(directory.join("")),
-                        )?;
-                    } else {
-                        fs::rename(staged, receipt)?;
-                    }
-                }
-            }
-            if self.plan.observes_command("remove_legacy") {
-                self.file_command("remove_legacy", Command::new("rm").arg("-f").arg(legacy))
-            } else {
-                remove(&legacy)
-            }
+                },
+            )
         }
         // verus-boundary e6ab41641c7fbbf5cfed2d80e0b3315010ea4f61ee20126ae5cc6c2b3589f6cf Read the registry and bind via checked_map, executable_name and binding. Supply PATH metadata to command_file and realpath or cat output to shell_bytes.
         fn bind(&self) -> Result<()> {
