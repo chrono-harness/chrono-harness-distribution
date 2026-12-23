@@ -407,6 +407,32 @@ fn ordinary_publish_failure_restores_the_previous_adoption() {
     assert!(error.contains("rollback errors: []"), "{error}");
     assert_eq!(fs::read(lock).unwrap(), original);
     assert!(launcher.is_dir());
+    let area = host.join(".chrono-harness/distribution-work");
+    let recovery = Path::new(error.split_once("; recovery directory: ").unwrap().1);
+    assert_eq!(recovery.parent(), Some(area.as_path()));
+    let marker = recovery.join(".publishing");
+    let gate = fs::metadata(area.join("gate")).unwrap();
+    let published = fs::symlink_metadata(&marker).unwrap();
+    assert_eq!((published.dev(), published.ino()), (gate.dev(), gate.ino()));
+    assert!(!recovery.join(".prepared").exists());
+    assert!(!recovery.join("backup-0").exists());
+    let staged = recovery.join("launcher");
+    let retained = fs::read(&staged).unwrap();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::open(recovery)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    run(&[
+        "maintain".into(),
+        "--host-root".into(),
+        host.to_str().unwrap().into(),
+        "--keep-seconds".into(),
+        "1".into(),
+    ])
+    .unwrap();
+    assert_eq!(fs::read(staged).unwrap(), retained);
+    assert!(marker.is_file());
 }
 
 #[test]
@@ -740,16 +766,20 @@ fn real_generated_bootstrap_installs_from_unrelated_cwd_and_spaced_host() {
 
 #[test]
 fn assemble_rejects_different_sources_and_corrupt_members_without_output() {
-    for corrupt in [false, true] {
+    for fault in [
+        "source/version mismatch",
+        "integrity mismatch",
+        "not a regular input file",
+    ] {
         let f = Fixture::new();
         let second = Fixture::new();
         let output = tempdir().unwrap();
-        if corrupt {
-            fs::write(
-                f.release.path().join(format!("alpha-{}", platform())),
-                "changed",
-            )
-            .unwrap();
+        let member = f.release.path().join(format!("alpha-{}", platform()));
+        if fault == "not a regular input file" {
+            fs::remove_file(&member).unwrap();
+            fs::create_dir(&member).unwrap();
+        } else if fault == "integrity mismatch" {
+            fs::write(&member, "changed").unwrap();
         } else {
             let mut r: Value =
                 serde_json::from_slice(&fs::read(&second.manifest).unwrap()).unwrap();
@@ -769,14 +799,10 @@ fn assemble_rejects_different_sources_and_corrupt_members_without_output() {
             target.display().to_string(),
         ])
         .unwrap_err();
-        assert!(
-            error.contains(if corrupt {
-                "integrity mismatch"
-            } else {
-                "source/version mismatch"
-            }),
-            "{error}"
-        );
+        assert!(error.contains(fault), "{error}");
+        if member.is_dir() {
+            assert_eq!(error, format!("{fault}: {}", member.display()));
+        }
         assert!(!target.exists());
     }
 }
@@ -1038,7 +1064,8 @@ fn https_shell_uses_bound_transport_and_cleans_failed_downloads() {
     let downloads = out.path().join("downloads");
     fs::create_dir(&downloads).unwrap();
     let tools = shell_tools(f.host.path());
-    let launch = |fail: bool| {
+    let leases = out.path().join("leases");
+    let launch = |fail: bool, directory: bool| {
         let mut command = bootstrap_command();
         shell_environment(&mut command, &tools, &downloads);
         command
@@ -1046,13 +1073,17 @@ fn https_shell_uses_bound_transport_and_cleans_failed_downloads() {
             .arg("--host-root")
             .arg(f.host.path())
             .env("CHRONO_FIXTURE_RELEASE", f.release.path())
+            .env("CHRONO_FIXTURE_LEASE_LOG", &leases)
             .env("TMPDIR", &downloads);
+        if directory {
+            command.env("CHRONO_FIXTURE_DIRECTORY", "1");
+        }
         if fail {
             command.env("CHRONO_FIXTURE_CURL_FAILURE", "37");
         }
         command.output().unwrap()
     };
-    let failed = launch(true);
+    let failed = launch(true, false);
     assert_eq!(failed.status.code(), Some(37));
     assert_eq!(fs::read_dir(&downloads).unwrap().count(), 0);
     assert!(
@@ -1061,7 +1092,21 @@ fn https_shell_uses_bound_transport_and_cleans_failed_downloads() {
             .join(".chrono-harness/distribution.json")
             .exists()
     );
-    let result = launch(false);
+    assert!(!leases.exists());
+    let directory = launch(false, true);
+    assert!(!directory.status.success());
+    let error = String::from_utf8_lossy(&directory.stderr);
+    assert!(
+        error.contains("not a regular input file: ") && error.contains("/release.json"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&leases).unwrap(),
+        "release.json true true\n"
+    );
+    assert!(!f.binary("alpha").exists());
+    assert_eq!(fs::read_dir(&downloads).unwrap().count(), 0);
+    let result = launch(false, false);
     assert!(
         result.status.success(),
         "{}",
@@ -1071,6 +1116,13 @@ fn https_shell_uses_bound_transport_and_cleans_failed_downloads() {
     assert!(f.binary("alpha").is_file());
     assert!(f.binary("beta").is_file());
     assert!(f.binary("chrono-distribution").is_file());
+    let platform = platform();
+    assert_eq!(
+        fs::read_to_string(leases).unwrap(),
+        format!(
+            "release.json true true\nrelease.json true true\nalpha-{platform} true true\nbeta-{platform} true true\nchrono-distribution-{platform} true true\n"
+        )
+    );
 }
 
 #[test]
