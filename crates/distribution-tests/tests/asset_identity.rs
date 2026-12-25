@@ -788,18 +788,28 @@ fn deployed_ci_installer() -> (&'static str, &'static str) {
      include_str!("../../../.chrono-harness/ci/component.json"))
 }
 
-fn deployed_host_inputs() -> (&'static str, &'static str, &'static str) {
+fn deployed_host_inputs() -> (&'static str, &'static str, &'static str, &'static str) {
     (include_str!("../../../.github/roadmap.cjs"),
      include_str!("../../../.github/workflows/issue-roadmap.yml"),
      concat!(include_str!("../../../.chrono-harness/install-tools.sh"), "\0",
-             include_str!("../../../.chrono-harness/installer/request.json")))
+             include_str!("../../../.chrono-harness/installer/request.json")),
+     include_str!("../../../.chrono-harness/setup-maintenance.sh"))
 }
 
-fn matches_host_template(roadmap: &String, workflow: &String, installer: &String) -> (matched: bool)
-    ensures matched == (roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@ && workflow@ == "677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a"@ && installer@ == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d"@),
+fn matches_host_template(
+    roadmap: &String, workflow: &String, installer: &String, maintenance: &String,
+) -> (matched: bool)
+    ensures matched == (
+        roadmap@ == "42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b"@
+        && workflow@ == "677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a"@
+        && installer@ == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d"@
+        && maintenance@ == "9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d"@
+    ),
 {
-    roadmap.eq(&"42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string()) && workflow.eq(&"677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a".to_string())
+    roadmap.eq(&"42758eb3b762093ec764d7c1b83e5c3d67122eee1379e4d9838839557ac6345b".to_string())
+        && workflow.eq(&"677d93bce41c2935728e0fd932a9e1e0c1780904cd06ce3daa56301443a44a0a".to_string())
         && installer.eq(&"e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d".to_string())
+        && maintenance.eq(&"9f9266980667e120b253d2a2c1328ea5d6344d5c654d3d071902adb49255141d".to_string())
 }
 
 fn expect(ok: bool)
@@ -1897,7 +1907,7 @@ fn pinned_release_verifier(workflow: &str) -> Option<String> {
 fn installed_roadmap_and_setup_match_the_rendered_host() {
     use sha2::{Digest, Sha256};
     let sha256 = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
-    let (roadmap, workflow, installer) = deployed_host_inputs();
+    let (roadmap, workflow, installer, maintenance) = deployed_host_inputs();
     assert!(matches_host_template(
         &sha256(roadmap.as_bytes()),
         &sha256(
@@ -1906,6 +1916,7 @@ fn installed_roadmap_and_setup_match_the_rendered_host() {
                 .as_bytes()
         ),
         &sha256(installer.as_bytes()),
+        &sha256(maintenance.as_bytes()),
     ));
 }
 
