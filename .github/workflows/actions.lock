@@ -11,7 +11,7 @@ workflows:
         - 'chrono-harness/chrono-harness-host-bootstrap@bbda35c8d80fbcdfe4568d8e983ac0f4d2b570c7'
         - 'chrono-harness/chrono-harness-judge-ci@e22e56b58b3e94c16934029b78672229186053d1'
         - 'chrono-harness/chrono-harness-judge-filemap@7a0a1785e0d02a1113c569aa995fa3c1f1ee9f20'
-        - 'chrono-harness/chrono-harness-judge-projects@ca20d58997512c8f4f4b94e8bc16b3c84ff55202'
+        - 'chrono-harness/chrono-harness-judge-projects@41a7c34425bfc954763d30432a22147f604d0766'
         - 'chrono-harness/chrono-harness-judge-registration@d895e2f0b1b8366ba1ab766d4d13aedb2aaa27a8'
         - 'chrono-harness/chrono-harness-judge-routes@260ae082567aaf62663c9c99af549d0867df451d'
         - 'chrono-harness/chrono-harness-runner@9aec8050873e65d84eb35dc3cf9db270e2aed4de'
@@ -97,9 +97,9 @@ dependencies:
         repo_id: 1467650282
         uses:
             - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
-    'chrono-harness/chrono-harness-judge-projects@ca20d58997512c8f4f4b94e8bc16b3c84ff55202':
+    'chrono-harness/chrono-harness-judge-projects@41a7c34425bfc954763d30432a22147f604d0766':
         ref: 'component-actions/stable'
-        commit: 'sha1-ca20d58997512c8f4f4b94e8bc16b3c84ff55202'
+        commit: 'sha1-41a7c34425bfc954763d30432a22147f604d0766'
         owner_id: 359866493
         repo_id: 1467651752
         uses:
